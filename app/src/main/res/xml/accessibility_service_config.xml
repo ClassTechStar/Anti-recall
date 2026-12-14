@@ -1,15 +1,10 @@
-<?xml version="1.0" encoding="UTF-8"?><!--
-  ~ Copyright © 2016 - 2018 by GitHub.com/JasonQS
-  ~ anti-recall.qsboy.com
-  ~ All Rights Reserved
-  -->
-
+<?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeAllMask"
-    android:accessibilityFeedbackType="feedbackAllMask"
-    android:accessibilityFlags="flagReportViewIds"
+    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
-    android:description="@string/service_label"
-    android:notificationTimeout="100" />
-    <!--android:packageNames="com.tencent.mobileqq,com.tencent.mm" -->
-
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="300"
+    android:packageNames="com.tencent.mm,com.tencent.mobileqq,com.tencent.tim"
+    android:settingsActivity="com.qsboy.antirecall.ui.MainActivity" />

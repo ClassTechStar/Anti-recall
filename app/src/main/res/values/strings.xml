@@ -1,63 +1,227 @@
-<!--
-  ~ Copyright © 2016 - 2018 by GitHub.com/JasonQS
-  ~ anti-recall.qsboy.com
-  ~ All Rights Reserved
-  -->
-
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Anti-recall</string>
-    <string name="service_label">开启之后就能看到撤回消息啦\n别让它被系统关了哦</string>
-    <string name="title_home">防撤回</string>
-    <string name="title_monitor">特别关心</string>
-    <string name="title_setting">设置</string>
+    <string name="app_subtitle">本地加密 · 零外联</string>
 
-    <string name="title">Title</string>
-    <string name="title_date">12.22</string>
-    <string name="name">name</string>
-    <string name="text">Hello world</string>
-    <string name="time">10:10\n12/22</string>
+    <string name="channel_capture_status">捕获状态</string>
+    <string name="channel_capture_status_desc">通知监听断开或权限失效时提醒</string>
+    <string name="alert_listener_lost_title">捕获服务已断开</string>
+    <string name="alert_listener_lost_text">点击重新开启通知使用权，避免漏记消息</string>
 
-    <string name="help_md">
-# Anti-recall v5.1\n
-\n\n
-### 开始使用\n
-\n\n
-1. 在设置页打开软件所需权限\n
-    \t - 点击检查权限按钮查看软件是否能正常运行
-    \t - 如果已经打开了辅助功能/通知监听开关而检测不成功, 请尝试重新打开开关 或者试试重启\n
-\n\n
-2. 在软件成功运行之前的撤回消息是看不到的\n
-    \t - 如果要测试, 请发新消息\n
-\n\n
-3. 为了正常运行 请把软件加入到后台白名单\n
-    \t - 有的手机在调出最近任务界面后下拉加锁\n
-    \t - 有的手机需要在设置里找到白名单并加入\n
-    \t - 有的手机都要\n
-    \t - 如果不这么操作, 锁屏后或者过段时间 **辅助功能** 开关就会被系统关闭\n
-\n\n
-3. 发现有撤回的消息 只需点击撤回的地方 就会有弹框跳出来\n
-    \t - 目前只支持QQ/Tim\n
-    \t - 如果点了没反应 请检查软件是否在正常运行\n
-    \t - 尝试重新打开辅助功能里的开关\n
-    \t - 如果提示没找到, 可能这句话真的没找到, 或者可以试试在主界面中的所有消息里看看有没有这条消息\n
-\n\n
-4. 撤回的消息会显示在主界面\n
-    \t - 点击可进去查看详情\n
-    \t - 右滑可删除不想要的消息\n
-    \t - QQ/Tim界面可以选择只显示撤回消息, 或者同时显示所有消息\n
-    \t - 微信界面只可以显示撤回消息\n
-\n\n
-5. 防撤回有两种方式 一种是截取通知栏 一种是截取屏幕上的内容\n
-    \t - 也就是说 **通知栏的消息必须显示详情** 而不是 "某某发来一条消息"\n
-    \t - 由于技术问题 无法截取微信屏幕上的内容 也就是说 **不能查看正在面对面微信聊天时撤回的消息** 当然 也够应付大部分场景了\n
-    \t - 由于技术问题 无法截取QQ/Tim在主屏幕时的内容 但在 **聊天界面** 是可以正常工作的\n
-\n\n
-6. 防撤回可以查看撤回的图片\n
-    \t - 但前提是 **这是一张从未发过的照片**\n
-\n\n
-7. 防撤回目前 **看不了语音消息**\n
-\n\n
+    <string name="tab_conversations">会话</string>
+    <string name="tab_recalls">撤回</string>
+    <string name="tab_media">媒体</string>
+    <string name="tab_settings">设置</string>
 
-</string>
+    <string name="empty_conversations">还没有捕获到消息\n请确认通知使用权已开启，并让微信/QQ 显示消息详情</string>
+    <string name="empty_messages">这个会话还没有消息</string>
+    <string name="empty_recalls">还没有识别到撤回消息\n撤回检测依赖通知更新与无障碍增强</string>
 
+    <string name="permission_banner_title">通知使用权未开启</string>
+    <string name="permission_banner_text">开启后才能捕获微信 / QQ 通知。点击前往系统设置。</string>
+    <string name="permission_notification_access">通知使用权</string>
+    <string name="permission_accessibility">无障碍增强</string>
+    <string name="permission_post_notifications">通知提醒权限</string>
+    <string name="permission_enabled">已开启</string>
+    <string name="permission_disabled">未开启</string>
+    <string name="permission_optional">可选</string>
+    <string name="action_open_settings">去开启</string>
+
+    <string name="settings_section_permissions">权限状态</string>
+    <string name="settings_section_capture">捕获设置</string>
+    <string name="settings_section_storage">存储与清理</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_section_advanced">高级与数据</string>
+
+    <string name="settings_capture_enabled">启用捕获</string>
+    <string name="settings_capture_enabled_desc">关闭后不再写入新消息</string>
+    <string name="settings_ignore_self">忽略自己发送的消息</string>
+    <string name="settings_ignore_self_desc">只保留对方的消息</string>
+    <string name="settings_ignore_group_system">忽略群系统消息</string>
+    <string name="settings_ignore_group_system_desc">入群、退群、改群名等</string>
+    <string name="settings_media_capture">保存通知中的图片</string>
+    <string name="settings_media_capture_desc">仅保存通知大图，路径为本应用私有目录</string>
+    <string name="settings_alerts">服务断开提醒</string>
+    <string name="settings_alerts_desc">通知监听被系统解绑时发通知</string>
+    <string name="settings_removal_suspects">显示弱撤回信号</string>
+    <string name="settings_removal_suspects_desc">通知被移除时记为「疑似」，可能包含手动清除通知</string>
+
+    <string name="settings_retention">消息保留期</string>
+    <string name="settings_retention_days">%1$d 天</string>
+    <string name="settings_retention_forever">永久保留</string>
+    <string name="settings_retention_dialog">选择消息保留期</string>
+    <string name="settings_retention_7">7 天</string>
+    <string name="settings_retention_30">30 天</string>
+    <string name="settings_retention_90">90 天</string>
+    <string name="settings_retention_180">180 天</string>
+    <string name="settings_retention_0">永久保留</string>
+
+    <string name="settings_clear_data">清空全部本地数据</string>
+    <string name="settings_clear_data_desc">消息、撤回记录、媒体文件与事件日志都会被删除</string>
+    <string name="settings_clear_data_confirm_title">确认清空？</string>
+    <string name="settings_clear_data_confirm_message">此操作不可恢复。数据库使用 SQLCipher 加密，清除后无法找回。</string>
+    <string name="settings_clear_data_done">本地数据已清空</string>
+    <string name="action_clear">清空</string>
+    <string name="action_cancel">取消</string>
+
+    <string name="settings_encryption">数据库加密</string>
+    <string name="settings_encryption_desc">SQLCipher + Android Keystore 包裹密钥</string>
+    <string name="settings_zero_network">零外联</string>
+    <string name="settings_zero_network_desc">本版本未申请 INTERNET 权限，所有数据仅保存在本机</string>
+    <string name="settings_stats_value">消息 %1$d 条 · 撤回 %2$d 条 · 媒体 %3$s</string>
+    <string name="settings_version">版本 %1$s</string>
+    <string name="settings_db_path_value">数据库路径：%1$s</string>
+    <string name="settings_battery">后台运行设置</string>
+    <string name="settings_battery_desc">将本应用加入电池优化白名单，减少被系统杀死</string>
+    <string name="settings_accessibility_desc">仅用于识别聊天页「撤回了一条消息」，不抓取全部聊天内容</string>
+    <string name="settings_listener_status">监听状态：%1$s</string>
+    <string name="settings_listener_connected">运行中</string>
+    <string name="settings_listener_disconnected">未连接</string>
+    <string name="settings_last_capture">最近捕获：%1$s</string>
+    <string name="settings_never">暂无</string>
+
+    <string name="conversation_untitled">未命名会话</string>
+    <string name="conversation_no_message">暂无消息</string>
+    <string name="conversation_recall_count">%1$d 条撤回</string>
+    <string name="conversation_type_group">群聊</string>
+    <string name="conversation_type_private">私聊</string>
+    <string name="conversation_type_official">公众号</string>
+    <string name="conversation_type_temp">临时会话</string>
+    <string name="conversation_type_unknown">未知会话</string>
+    <string name="conversation_package_wechat">微信</string>
+    <string name="conversation_package_qq">QQ</string>
+    <string name="conversation_package_tim">TIM</string>
+    <string name="message_sender_unknown">未知发送者</string>
+
+    <string name="recall_status_recalled">已撤回</string>
+    <string name="recall_status_suspected">疑似撤回</string>
+    <string name="recall_status_weak">弱信号</string>
+    <string name="recall_reason_updated">通知更新识别</string>
+    <string name="recall_reason_removed">通知移除（弱信号）</string>
+    <string name="recall_reason_accessibility">聊天页文本识别</string>
+    <string name="recall_confidence">置信度 %1$d%%</string>
+    <string name="recall_original_time">原消息 %1$s</string>
+    <string name="recall_recalled_time">撤回 %1$s</string>
+
+    <string name="message_kind_image">[图片]</string>
+    <string name="message_kind_video">[视频]</string>
+    <string name="message_kind_voice">[语音]</string>
+    <string name="message_kind_file">[文件]</string>
+    <string name="message_kind_sticker">[表情]</string>
+    <string name="message_kind_link">[链接]</string>
+    <string name="message_kind_card">[名片]</string>
+    <string name="message_kind_mini_program">[小程序]</string>
+    <string name="message_kind_red_packet">[红包]</string>
+    <string name="message_kind_transfer">[转账]</string>
+    <string name="message_kind_system">[系统消息]</string>
+    <string name="message_kind_unknown">[未知消息]</string>
+    <string name="message_media_saved">媒体已保存</string>
+
+    <string name="action_copy">复制</string>
+    <string name="action_copied">已复制</string>
+    <string name="action_exit">退出</string>
+
+    <string name="time_yesterday">昨天</string>
+    <string name="error_db_init_title">加密数据库初始化失败</string>
+    <string name="error_db_init_message">请尝试重启应用；若仍失败，可能是系统 Keystore 不可用。为避免损伤数据，应用不会自动删除数据库。\n\n%1$s</string>
+    <string name="accessibility_service_label">Anti-recall 撤回增强</string>    <string name="accessibility_service_description">仅在微信/QQ/TIM 聊天页识别「撤回了一条消息」文案，用于补全撤回判定，不保存聊天页全部内容。</string>
+
+    <string name="menu_search">搜索</string>
+    <string name="search_hint">搜索消息、会话或发送人</string>
+    <string name="search_empty">没有匹配结果</string>
+    <string name="search_filter_all">全部</string>
+    <string name="search_filter_media">媒体</string>
+    <string name="search_filter_recall">撤回</string>
+
+    <string name="menu_block_conversation">屏蔽此会话</string>
+    <string name="menu_unblock_conversation">取消屏蔽此会话</string>
+    <string name="message_action_associate_media">关联媒体</string>
+    <string name="message_action_block_sender">屏蔽此发送者</string>
+    <string name="message_action_unblock_sender">取消屏蔽此发送者</string>
+    <string name="toast_conversation_blocked">已屏蔽此会话</string>
+    <string name="toast_conversation_unblocked">已取消屏蔽此会话</string>
+    <string name="toast_sender_blocked">已屏蔽此发送者</string>
+    <string name="toast_sender_unblocked">已取消屏蔽此发送者</string>
+    <string name="toast_no_sender">该消息没有发送者标识</string>
+    <string name="toast_media_attached">媒体已关联</string>
+    <string name="toast_media_failed">无法读取所选媒体</string>
+
+    <string name="gallery_empty">还没有保存的媒体\n通知大图、缓存关联或手动关联后会出现在这里</string>
+    <string name="media_viewer_title">媒体查看</string>
+    <string name="media_viewer_open">打开</string>
+    <string name="media_viewer_share">分享</string>
+    <string name="media_share_title">分享媒体</string>
+    <string name="media_open_failed">没有可打开此文件的应用</string>
+    <string name="media_missing_file">媒体文件不存在或已被清理</string>
+    <string name="media_kind_image">图片</string>
+    <string name="media_kind_video">视频</string>
+    <string name="media_kind_voice">语音</string>
+    <string name="media_kind_file">文件</string>
+
+    <string name="settings_media_scan">自动关联缓存媒体</string>
+    <string name="settings_media_scan_desc">扫描微信/QQ 缓存目录，按时间邻近关联图片/视频/语音/文件</string>
+    <string name="settings_only_recalled">只保存撤回消息</string>
+    <string name="settings_only_recalled_desc">未撤回消息只暂存在内存，命中撤回后才写入数据库</string>
+    <string name="settings_media_quota">媒体占用上限</string>
+    <string name="settings_media_quota_200">200 MB</string>
+    <string name="settings_media_quota_500">500 MB</string>
+    <string name="settings_media_quota_1g">1 GB</string>
+    <string name="settings_media_quota_2g">2 GB</string>
+    <string name="settings_media_quota_unlimited">不限</string>
+    <string name="settings_blacklist">黑名单</string>
+    <string name="settings_blacklist_value">会话 %1$d 个 · 发送人 %2$d 个</string>
+    <string name="settings_blacklist_clear">清除黑名单</string>
+    <string name="settings_blacklist_cleared">黑名单已清除</string>
+    <string name="settings_theme">主题</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_theme_dialog">选择主题</string>
+    <string name="settings_diagnostics">统计与抓取诊断</string>
+    <string name="settings_diagnostics_desc">查看事件、失败原因与各渠道统计</string>
+    <string name="settings_export">导出记录</string>
+    <string name="settings_export_desc">导出 TXT / HTML / JSON 到本地文件</string>
+    <string name="settings_backup">加密备份</string>
+    <string name="settings_backup_desc">口令加密（Argon2id + AES-GCM + HMAC）</string>
+    <string name="settings_restore">从备份恢复</string>
+    <string name="settings_restore_desc">合并导入，按 dedupKey 去重</string>
+
+    <string name="permission_media_access">所有文件访问</string>
+    <string name="permission_media_access_desc">用于媒体路径②扫描；不授权时仍可使用通知大图与手动关联</string>
+
+    <string name="diagnostics_title">统计与抓取诊断</string>
+    <string name="diagnostics_summary">消息 %1$d · 撤回 %2$d · 会话 %3$d · 媒体 %4$d（%5$s）</string>
+    <string name="diagnostics_package">按渠道</string>
+    <string name="diagnostics_recall">撤回状态</string>
+    <string name="diagnostics_events">事件类型</string>
+    <string name="diagnostics_recent">最近事件</string>
+    <string name="diagnostics_no_events">暂无事件</string>
+    <string name="diagnostics_clear_events">清空诊断事件</string>
+    <string name="diagnostics_cleared">诊断事件已清空</string>
+    <string name="diagnostics_wechat_settings">打开微信通知设置</string>
+    <string name="diagnostics_accessibility">无障碍设置</string>
+    <string name="diagnostics_media_access">所有文件访问</string>
+    <string name="diagnostics_hidden_guide">如果只看到「内容被隐藏」，请在微信通知设置中开启「显示消息详情」。</string>
+
+    <string name="export_dialog_title">选择导出格式</string>
+    <string name="export_format_txt">TXT 文本</string>
+    <string name="export_format_html">HTML 网页</string>
+    <string name="export_format_json">JSON 数据</string>
+    <string name="export_running">正在导出…</string>
+    <string name="export_done">导出完成</string>
+    <string name="export_failed">导出失败：%1$s</string>
+
+    <string name="backup_password_title">设置备份口令</string>
+    <string name="backup_password_message">口令无法找回。备份文件包含消息与媒体，请妥善保管。</string>
+    <string name="backup_password_confirm">确认备份</string>
+    <string name="backup_running">正在加密备份…</string>
+    <string name="backup_done">备份完成</string>
+    <string name="backup_failed">备份失败：%1$s</string>
+    <string name="restore_password_title">输入备份口令</string>
+    <string name="restore_password_message">将合并导入备份中的消息，按 dedupKey 去重，不覆盖现有数据。</string>
+    <string name="restore_confirm">开始恢复</string>
+    <string name="restore_running">正在校验并恢复…</string>
+    <string name="restore_done">已恢复 %1$d 条消息</string>
+    <string name="restore_failed">恢复失败：%1$s</string>
+    <string name="password_empty">口令不能为空</string>
 </resources>

@@ -1,0 +1,46 @@
+{
+  "id": "wechat-2026.1",
+  "version": "2026.1",
+  "targetPackage": "com.tencent.mm",
+  "displayName": "微信",
+  "groupTitlePattern": ".*[（(]\\d+[)）]$",
+  "groupCountSuffixPattern": "[（(]\\d+[)）]$",
+  "senderPrefixPattern": "^(?:\\[\\d+\\s*条\\]\\s*)?(?!\\d{1,2}[:：]\\d{2})([^:：\\n]{1,24})[:：]\\s*(.+)$",
+  "hiddenTextPatterns": [
+    "^\\[?微信\\]?\\s*你收到了一条消息[，,]?\\s*(请在手机上查看)?$",
+    "^你收到了一条消息$",
+    "^收到一条消息$",
+    "^You received a message[.]?.*$"
+  ],
+  "recallTextPatterns": [
+    "^(?:.*?[:：]\\s*)?[\"'“”「」]?(.{1,40}?)[\"'“”「」]?\\s*撤回了一条消息[。.]?$",
+    "^你撤回了一条消息[。.]?$",
+    "^撤回了一条消息[。.]?$",
+    "^(?:.*?[:：]\\s*)?(.{1,40}?)\\s+recalled a message[。.]?$",
+    "^You recalled a message[。.]?$"
+  ],
+  "systemPatterns": [
+    "^.+邀请.+加入了群聊$",
+    "^.+加入了群聊$",
+    "^.+退出了群聊$",
+    "^.+移出了群聊$",
+    "^.+修改群名为.*$",
+    "^群公告[:：].*$"
+  ],
+  "selfNames": ["我", "你", "自己", "Me", "You"],
+  "allowedCategories": ["msg", "email", "social"],
+  "maxMessagesPerNotification": 10,
+  "kindPatterns": [
+    {"kind": "IMAGE", "pattern": "^\\[图片\\]"},
+    {"kind": "VIDEO", "pattern": "^\\[视频\\]"},
+    {"kind": "VOICE", "pattern": "^\\[语音\\]"},
+    {"kind": "FILE", "pattern": "^\\[文件\\]"},
+    {"kind": "STICKER", "pattern": "^\\[动画表情\\]"},
+    {"kind": "MINI_PROGRAM", "pattern": "^\\[小程序\\]"},
+    {"kind": "LINK", "pattern": "^\\[(链接|网页|分享)\\]"},
+    {"kind": "RED_PACKET", "pattern": "^\\[微信红包\\]"},
+    {"kind": "TRANSFER", "pattern": "^\\[转账\\]"},
+    {"kind": "CARD", "pattern": "^\\[名片\\]"},
+    {"kind": "SYSTEM", "pattern": "^.+加入了群聊$"}
+  ]
+}
