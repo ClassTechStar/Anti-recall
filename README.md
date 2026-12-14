@@ -1,4 +1,4 @@
-## 官网 https://anti-recall.com/
+## 官网 https://anti-recall.com/（此网站目前无法下载此项目）
 
 ## 效果展示
 
