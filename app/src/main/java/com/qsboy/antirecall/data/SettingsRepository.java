@@ -10,6 +10,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import com.qsboy.antirecall.core.filter.FilterSettings;
+import com.qsboy.antirecall.core.recall.AdaptiveRecallThreshold;
+import com.qsboy.antirecall.core.util.Hashes;
 
 import java.util.Collections;
 import java.util.HashSet;
@@ -33,10 +35,31 @@ public final class SettingsRepository {
     private static final String KEY_ONLY_RECALLED = "only_recalled";
     private static final String KEY_MAX_MEDIA_BYTES = "max_media_bytes";
     private static final String KEY_THEME_MODE = "theme_mode";
+    private static final String KEY_RECALL_NOTIFY = "recall_notify";
+    private static final String KEY_RECALL_THRESHOLD = "recall_threshold";
+    private static final String KEY_RECALL_DECIDED = "recall_decided";
+    private static final String KEY_RECALL_FALSE_POSITIVES = "recall_false_positives";
+    private static final String KEY_SCENE_PRESET = "scene_preset";
+    private static final String KEY_SCREEN_CAPTURE = "screen_capture";
+    private static final String KEY_SECURE_SCREEN = "secure_screen";
+    private static final String KEY_PRIVACY_LOCK = "privacy_lock";
+    private static final String KEY_TELEMETRY = "telemetry_enabled";
+    private static final String KEY_RULE_CHECK_DUE = "rule_check_due";
+    private static final String KEY_PRIVACY_PIN_HASH = "privacy_pin_hash";
+    private static final String KEY_ONBOARDING_DONE = "onboarding_done";
 
     public static final int DEFAULT_RETENTION_DAYS = 90;
     public static final long DEFAULT_MAX_MEDIA_BYTES = 1024L * 1024 * 1024;
     public static final int THEME_FOLLOW_SYSTEM = -1;
+    /** 单文件超过 32MB 不落盘，媒体状态记为 TOO_LARGE（方案 §5.5）。 */
+    public static final long MAX_MEDIA_FILE_BYTES = 32L * 1024 * 1024;
+
+    /** 场景预设（方案 §13）。 */
+    public static final String SCENE_CUSTOM = "CUSTOM";
+    public static final String SCENE_PERFORMANCE = "PERFORMANCE";
+    public static final String SCENE_PRIVACY = "PRIVACY";
+    public static final String SCENE_RECALL_ONLY = "RECALL_ONLY";
+    public static final String SCENE_ELDER = "ELDER";
 
     private final SharedPreferences preferences;
 
@@ -188,6 +211,168 @@ public final class SettingsRepository {
                 .remove(KEY_IGNORED_CONVERSATIONS)
                 .remove(KEY_IGNORED_SENDERS)
                 .apply();
+    }
+
+    public boolean isRecallNotifyEnabled() {
+        return preferences.getBoolean(KEY_RECALL_NOTIFY, true);
+    }
+
+    public void setRecallNotifyEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_RECALL_NOTIFY, enabled).apply();
+    }
+
+    public float getRecallThreshold() {
+        return AdaptiveRecallThreshold.clamp(
+                preferences.getFloat(KEY_RECALL_THRESHOLD, AdaptiveRecallThreshold.BASE_THRESHOLD));
+    }
+
+    public void setRecallThreshold(float threshold) {
+        preferences.edit().putFloat(KEY_RECALL_THRESHOLD,
+                AdaptiveRecallThreshold.clamp(threshold)).apply();
+    }
+
+    public int getRecallDecided() {
+        return preferences.getInt(KEY_RECALL_DECIDED, 0);
+    }
+
+    public int getRecallFalsePositives() {
+        return preferences.getInt(KEY_RECALL_FALSE_POSITIVES, 0);
+    }
+
+    /**
+     * 每产生一条「已撤回」结论计数一次，用于自适应阈值分母（方案 §6/§12）。
+     */
+    public void recordRecallDecision() {
+        int decided = getRecallDecided() + 1;
+        preferences.edit().putInt(KEY_RECALL_DECIDED, decided).apply();
+        recomputeThreshold(decided, getRecallFalsePositives());
+    }
+
+    /**
+     * 用户标记误报：累计误报数并按 >2% 规则上调 0.05（只升不降）。
+     */
+    public void resetRecallFeedback() {
+        preferences.edit()
+                .putFloat(KEY_RECALL_THRESHOLD, AdaptiveRecallThreshold.BASE_THRESHOLD)
+                .putInt(KEY_RECALL_DECIDED, 0)
+                .putInt(KEY_RECALL_FALSE_POSITIVES, 0)
+                .apply();
+    }
+
+    public float recordRecallFalsePositive() {
+        int falsePositives = getRecallFalsePositives() + 1;
+        int decided = Math.max(getRecallDecided(), falsePositives);
+        preferences.edit()
+                .putInt(KEY_RECALL_FALSE_POSITIVES, falsePositives)
+                .putInt(KEY_RECALL_DECIDED, decided)
+                .apply();
+        return recomputeThreshold(decided, falsePositives);
+    }
+
+    private float recomputeThreshold(int decided, int falsePositives) {
+        float current = getRecallThreshold();
+        float next = AdaptiveRecallThreshold.nextThreshold(current, decided, falsePositives);
+        if (next != current) {
+            preferences.edit().putFloat(KEY_RECALL_THRESHOLD, next).apply();
+        }
+        return next;
+    }
+
+    public boolean isRuleCheckDue() {
+        return preferences.getBoolean(KEY_RULE_CHECK_DUE, false);
+    }
+
+    public void setRuleCheckDue(boolean due) {
+        preferences.edit().putBoolean(KEY_RULE_CHECK_DUE, due).apply();
+    }
+
+    public boolean isScreenCaptureEnabled() {
+        return preferences.getBoolean(KEY_SCREEN_CAPTURE, true);
+    }
+
+    public void setScreenCaptureEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_SCREEN_CAPTURE, enabled).apply();
+    }
+
+    public boolean isSecureScreenEnabled() {
+        return preferences.getBoolean(KEY_SECURE_SCREEN, true);
+    }
+
+    public void setSecureScreenEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_SECURE_SCREEN, enabled).apply();
+    }
+
+    public boolean isPrivacyLockEnabled() {
+        return preferences.getBoolean(KEY_PRIVACY_LOCK, false);
+    }
+
+    public void setPrivacyLockEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_PRIVACY_LOCK, enabled).apply();
+    }
+
+    public boolean hasPrivacyPin() {
+        String hash = preferences.getString(KEY_PRIVACY_PIN_HASH, null);
+        return hash != null && !hash.isEmpty();
+    }
+
+    public void setPrivacyPin(String pin) {
+        preferences.edit().putString(KEY_PRIVACY_PIN_HASH,
+                pin == null || pin.isEmpty() ? null : Hashes.sha256Hex(pin)).apply();
+    }
+
+    public boolean verifyPrivacyPin(String pin) {
+        String hash = preferences.getString(KEY_PRIVACY_PIN_HASH, null);
+        return hash != null && pin != null && hash.equals(Hashes.sha256Hex(pin));
+    }
+
+    public boolean isOnboardingDone() {
+        return preferences.getBoolean(KEY_ONBOARDING_DONE, false);
+    }
+
+    public void setOnboardingDone(boolean done) {
+        preferences.edit().putBoolean(KEY_ONBOARDING_DONE, done).apply();
+    }
+
+    public boolean isTelemetryEnabled() {
+        // 方案 §12：可选匿名遥测默认关闭；当前版本零外联，不进行任何上报。
+        return preferences.getBoolean(KEY_TELEMETRY, false);
+    }
+
+    public void setTelemetryEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_TELEMETRY, enabled).apply();
+    }
+
+    public String getScenePreset() {
+        return preferences.getString(KEY_SCENE_PRESET, SCENE_CUSTOM);
+    }
+
+    /**
+     * 应用场景预设（方案 §13）。仅调整既有设置项，不触碰数据与权限。
+     */
+    public void applyScenePreset(String preset) {
+        String scene = preset == null ? SCENE_CUSTOM : preset;
+        switch (scene) {
+            case SCENE_PERFORMANCE:
+                setScreenCaptureEnabled(false);
+                setMediaScanEnabled(false);
+                setRemovalSuspectsEnabled(false);
+                break;
+            case SCENE_PRIVACY:
+                setScreenCaptureEnabled(false);
+                setSecureScreenEnabled(true);
+                setPrivacyLockEnabled(true);
+                setTelemetryEnabled(false);
+                break;
+            case SCENE_RECALL_ONLY:
+                setOnlyRecalled(true);
+                break;
+            case SCENE_ELDER:
+                setRetentionDays(30);
+                break;
+            default:
+                break;
+        }
+        preferences.edit().putString(KEY_SCENE_PRESET, scene).apply();
     }
 
     public FilterSettings buildFilter() {

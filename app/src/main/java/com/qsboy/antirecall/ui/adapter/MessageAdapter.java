@@ -90,19 +90,22 @@ public class MessageAdapter extends ListAdapter<MessageRow, MessageAdapter.Holde
             binding.body.setText(body);
 
             if (row.recallId != null) {
-                boolean suspected = !"RECALLED".equals(row.recallStatus);
+                boolean falsePositive = "FALSE_POSITIVE".equals(row.recallStatus);
+                boolean suspected = !"RECALLED".equals(row.recallStatus) && !falsePositive;
                 float confidence = row.recallConfidence == null ? 0f : row.recallConfidence;
-                String status = (suspected
+                String status = (falsePositive
+                        ? context.getString(R.string.recall_status_false_positive)
+                        : suspected
                         ? context.getString(R.string.recall_status_suspected)
                         : context.getString(R.string.recall_status_recalled))
                         + " · " + context.getString(R.string.recall_confidence,
                         Math.round(confidence * 100));
                 binding.recallChip.setVisibility(View.VISIBLE);
                 binding.recallChip.setText(status);
-                binding.recallChip.setBackgroundResource(suspected
+                binding.recallChip.setBackgroundResource(suspected || falsePositive
                         ? R.drawable.bg_chip_suspected : R.drawable.bg_chip_recall);
                 binding.recallChip.setTextColor(ContextCompat.getColor(context,
-                        suspected ? R.color.warning_amber : R.color.recall_red));
+                        suspected || falsePositive ? R.color.warning_amber : R.color.recall_red));
             } else {
                 binding.recallChip.setVisibility(View.GONE);
             }

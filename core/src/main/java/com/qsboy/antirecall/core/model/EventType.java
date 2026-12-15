@@ -17,5 +17,11 @@ public enum EventType {
     RECALL_SUSPECTED,
     PERMISSION_LOST,
     CAPTURE_DROPPED,
-    CAPTURE_FAILED
+    CAPTURE_FAILED,
+    /** 精确解析规则未产出消息（方案 §6 规则模糊回退）。 */
+    PARSER_MISS,
+    /** 已回退到 default/通用规则，置信度降档。 */
+    RULE_FALLBACK,
+    /** 连续 PARSER_MISS 触发规则包更新检查（方案 §6/§12）。 */
+    RULE_CHECK_TRIGGERED
 }

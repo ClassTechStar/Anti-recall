@@ -7,17 +7,25 @@
 package com.qsboy.antirecall.data;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.util.Log;
 
 import androidx.lifecycle.LiveData;
+import androidx.sqlite.db.SimpleSQLiteQuery;
+import androidx.sqlite.db.SupportSQLiteDatabase;
 
 import com.qsboy.antirecall.core.model.CaptureSource;
 import com.qsboy.antirecall.core.model.ConversationType;
+import com.qsboy.antirecall.core.model.MediaState;
 import com.qsboy.antirecall.core.model.MessageKind;
 import com.qsboy.antirecall.core.model.MsgEnvelope;
 import com.qsboy.antirecall.core.model.NormalizationEvent;
 import com.qsboy.antirecall.core.model.SenderRef;
+import com.qsboy.antirecall.core.parse.TextNormalizer;
 import com.qsboy.antirecall.core.recall.RecallCandidate;
+import com.qsboy.antirecall.core.recall.RecallReason;
+import com.qsboy.antirecall.core.search.Pinyin;
+import com.qsboy.antirecall.core.search.SearchTokenizer;
 import com.qsboy.antirecall.data.dao.ConversationDao;
 import com.qsboy.antirecall.data.dao.EventDao;
 import com.qsboy.antirecall.data.dao.MediaDao;
@@ -49,6 +57,7 @@ public final class MessageRepository {
     private static final String TAG = "Repository";
     private static final long DAY_MS = 24L * 60 * 60 * 1000;
     private static final long EVENT_DEDUP_WINDOW_MS = 60L * 60 * 1000;
+    private static final long NEAR_DUPLICATE_WINDOW_MS = 10_000L;
 
     private final Context context;
     private final AppDatabase database;
@@ -61,6 +70,10 @@ public final class MessageRepository {
     private final MediaDao mediaDao;
     private final RecallDao recallDao;
     private final EventDao eventDao;
+
+    private final Object ftsLock = new Object();
+    private boolean ftsChecked;
+    private boolean ftsAvailable;
 
     public MessageRepository(Context context, AppDatabase database,
                              MediaStoreHelper mediaStore, SettingsRepository settings) {
@@ -83,96 +96,176 @@ public final class MessageRepository {
         if (envelope == null) {
             return -1L;
         }
+        ensureSearchIndex();
+        return database.runInTransaction(() -> insertEnvelopeInternal(envelope));
+    }
+
+    /**
+     * 批量入库（方案 §7）：单事务写入，≤50 条/批由 BatchWriter 控制。
+     */
+    public int insertBatch(List<MsgEnvelope> envelopes) {
+        if (envelopes == null || envelopes.isEmpty()) {
+            return 0;
+        }
+        ensureSearchIndex();
         return database.runInTransaction(() -> {
-            long now = System.currentTimeMillis();
-            ConversationEntity conversation = conversationDao.findByKey(envelope.getConversationKey());
-            if (conversation == null) {
-                ConversationEntity created = new ConversationEntity();
-                created.convKey = envelope.getConversationKey();
-                created.packageName = envelope.getPackageName();
-                created.title = envelope.getConversationTitle();
-                created.type = envelope.getConversationType().name();
-                created.createdAt = now;
-                created.lastMessageAt = envelope.getTimestamp();
-                long id = conversationDao.insert(created);
-                if (id == -1L) {
-                    conversation = conversationDao.findByKey(envelope.getConversationKey());
-                } else {
-                    created.id = id;
-                    conversation = created;
+            int inserted = 0;
+            for (MsgEnvelope envelope : envelopes) {
+                if (envelope != null && insertEnvelopeInternal(envelope) > 0) {
+                    inserted++;
                 }
             }
-            if (conversation == null) {
-                return -1L;
-            }
-            conversationDao.touch(conversation.id, envelope.getConversationTitle(), envelope.getTimestamp());
-
-            SenderEntity sender = senderDao.findByKey(envelope.getSender().getKey());
-            if (sender == null) {
-                SenderEntity created = new SenderEntity();
-                created.senderKey = envelope.getSender().getKey();
-                created.packageName = envelope.getPackageName();
-                created.name = envelope.getSender().getName();
-                created.firstSeenAt = now;
-                created.lastSeenAt = now;
-                long id = senderDao.insert(created);
-                if (id == -1L) {
-                    sender = senderDao.findByKey(envelope.getSender().getKey());
-                } else {
-                    created.id = id;
-                    sender = created;
-                }
-            } else {
-                senderDao.touch(sender.id, envelope.getSender().getName(), now);
-            }
-            if (sender == null) {
-                return -1L;
-            }
-
-            MessageEntity message = new MessageEntity();
-            message.dedupKey = envelope.getDedupKey();
-            message.conversationId = conversation.id;
-            message.senderId = sender.id;
-            message.kind = envelope.getKind().name();
-            message.text = envelope.getText();
-            message.timestamp = envelope.getTimestamp();
-            message.capturedAt = envelope.getCapturedAt();
-            message.source = envelope.getSource().name();
-            message.confidence = envelope.getConfidence();
-            message.parserVersion = envelope.getParserVersion();
-            message.appVersion = envelope.getAppVersion();
-            message.notificationKey = envelope.getNotificationKey();
-            message.hidden = envelope.isContentHidden();
-
-            long messageId = messageDao.insert(message);
-            if (messageId == -1L) {
-                return -1L;
-            }
-            if (settings.isMediaCaptureEnabled()) {
-                insertMedia(messageId, envelope);
-            }
-            return messageId;
+            return inserted;
         });
     }
 
+    private long insertEnvelopeInternal(MsgEnvelope envelope) {
+        long now = System.currentTimeMillis();
+        ConversationEntity conversation = conversationDao.findByKey(envelope.getConversationKey());
+        if (conversation == null) {
+            ConversationEntity created = new ConversationEntity();
+            created.convKey = envelope.getConversationKey();
+            created.packageName = envelope.getPackageName();
+            created.title = envelope.getConversationTitle();
+            created.type = envelope.getConversationType().name();
+            created.createdAt = now;
+            created.lastMessageAt = envelope.getTimestamp();
+            created.blacklisted = settings.isConversationIgnored(envelope.getConversationKey());
+            long id = conversationDao.insert(created);
+            if (id == -1L) {
+                conversation = conversationDao.findByKey(envelope.getConversationKey());
+            } else {
+                created.id = id;
+                conversation = created;
+            }
+        }
+        if (conversation == null) {
+            return -1L;
+        }
+        conversationDao.touch(conversation.id, envelope.getConversationTitle(), envelope.getTimestamp());
+
+        SenderEntity sender = senderDao.findByKey(envelope.getSender().getKey());
+        if (sender == null) {
+            SenderEntity created = new SenderEntity();
+            created.senderKey = envelope.getSender().getKey();
+            created.packageName = envelope.getPackageName();
+            created.name = envelope.getSender().getName();
+            created.firstSeenAt = now;
+            created.lastSeenAt = now;
+            long id = senderDao.insert(created);
+            if (id == -1L) {
+                sender = senderDao.findByKey(envelope.getSender().getKey());
+            } else {
+                created.id = id;
+                sender = created;
+            }
+        } else {
+            senderDao.touch(sender.id, envelope.getSender().getName(), now);
+        }
+        if (sender == null) {
+            return -1L;
+        }
+
+        if (isNearDuplicate(conversation.id, sender.id, envelope)) {
+            return -1L;
+        }
+
+        MessageEntity message = new MessageEntity();
+        message.dedupKey = envelope.getDedupKey();
+        message.conversationId = conversation.id;
+        message.senderId = sender.id;
+        message.kind = envelope.getKind().name();
+        message.text = envelope.getText();
+        message.timestamp = envelope.getTimestamp();
+        message.timestampPost = envelope.getPostTime();
+        message.timestampRecv = envelope.getReceivedAt();
+        message.timestampMessage = envelope.getMessageTimestamp();
+        message.capturedAt = envelope.getCapturedAt();
+        message.source = envelope.getSource().name();
+        message.confidence = envelope.getConfidence();
+        message.parserVersion = envelope.getParserVersion();
+        message.appVersion = envelope.getAppVersion();
+        message.notificationKey = envelope.getNotificationKey();
+        message.hidden = envelope.isContentHidden();
+        String names = envelope.getConversationTitle() + " " + envelope.getSender().getName();
+        message.pinyinFull = Pinyin.full(names);
+        message.pinyinInitials = Pinyin.initials(names);
+
+        long messageId = messageDao.insert(message);
+        if (messageId == -1L) {
+            return -1L;
+        }
+        if (ftsAvailable) {
+            indexFts(envelope, conversation.title, sender.name);
+        }
+        insertMedia(messageId, envelope);
+        return messageId;
+    }
+
+    /**
+     * 近似重复判定（方案 §6）：同 conv/sender、10 秒时间桶内编辑距离 ≤ 2。
+     * 仅对长文本生效，避免短消息被误杀（见待确认清单）。
+     */
+    private boolean isNearDuplicate(long conversationId, long senderId, MsgEnvelope envelope) {
+        String text = TextNormalizer.normalize(envelope.getText());
+        if (text.length() < TextNormalizer.NEAR_DUPLICATE_MIN_LENGTH) {
+            return false;
+        }
+        long timestamp = envelope.getTimestamp();
+        List<String> recent = messageDao.recentTexts(conversationId, senderId,
+                timestamp - NEAR_DUPLICATE_WINDOW_MS, timestamp + NEAR_DUPLICATE_WINDOW_MS);
+        for (String existing : recent) {
+            if (TextNormalizer.isNearDuplicate(existing, envelope.getText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void insertMedia(long messageId, MsgEnvelope envelope) {
+        if (!settings.isMediaCaptureEnabled()) {
+            return;
+        }
         String ref = envelope.getMediaRef();
-        if (ref == null || ref.isEmpty() || !mediaStore.isManagedPath(ref)) {
-            return;
+        MediaState mediaState = envelope.getMediaState();
+        if (ref != null && !ref.isEmpty() && mediaStore.isManagedPath(ref)) {
+            File file = new File(ref);
+            if (file.isFile()) {
+                if (file.length() > SettingsRepository.MAX_MEDIA_FILE_BYTES) {
+                    mediaStore.deleteQuietly(ref);
+                    insertMediaState(messageId, envelope, MediaState.TOO_LARGE);
+                    return;
+                }
+                MediaEntity media = new MediaEntity();
+                media.messageId = messageId;
+                media.kind = envelope.getKind().name();
+                media.mime = envelope.getMediaMime();
+                media.size = file.length();
+                media.localPath = ref;
+                media.source = envelope.getSource().name();
+                media.sha256 = mediaStore.sha256(file);
+                media.createdAt = System.currentTimeMillis();
+                media.state = MediaState.OK.name();
+                mediaDao.insert(media);
+                return;
+            }
         }
-        File file = new File(ref);
-        if (!file.isFile()) {
-            return;
+        if (mediaState == MediaState.MISSING || mediaState == MediaState.TOO_LARGE) {
+            insertMediaState(messageId, envelope, mediaState);
         }
+    }
+
+    private void insertMediaState(long messageId, MsgEnvelope envelope, MediaState state) {
         MediaEntity media = new MediaEntity();
         media.messageId = messageId;
         media.kind = envelope.getKind().name();
         media.mime = envelope.getMediaMime();
-        media.size = file.length();
-        media.localPath = ref;
+        media.size = 0;
+        media.localPath = "";
         media.source = envelope.getSource().name();
-        media.sha256 = mediaStore.sha256(file);
+        media.sha256 = null;
         media.createdAt = System.currentTimeMillis();
+        media.state = state.name();
         mediaDao.insert(media);
     }
 
@@ -187,14 +280,15 @@ public final class MessageRepository {
                     "dedup_missing", candidate.getRecalledAt());
             return;
         }
-        String inferredBy = candidate.getReason()
-                == com.qsboy.antirecall.core.recall.RecallReason.ACCESSIBILITY_TEXT
+        String inferredBy = candidate.getReason() == RecallReason.ACCESSIBILITY_TEXT
+                || candidate.getReason() == RecallReason.SYNC_TEXT
                 ? "ACCESSIBILITY" : "NOTIFICATION";
+        String signals = candidate.getSignalsCsv();
         if (recallDao.countForMessage(messageId) > 0) {
             // 低置信度先落库时，后续更强信号可以升级状态与原因。
             recallDao.upgradeIfStronger(messageId, candidate.getStatus().name(),
                     candidate.getConfidence(), candidate.getReason().name(),
-                    inferredBy, candidate.getRecalledAt());
+                    inferredBy, signals, candidate.getRecalledAt());
             return;
         }
         RecallEntity recall = new RecallEntity();
@@ -204,12 +298,50 @@ public final class MessageRepository {
         recall.status = candidate.getStatus().name();
         recall.reason = candidate.getReason().name();
         recall.inferredBy = inferredBy;
+        recall.signals = signals;
         recall.createdAt = System.currentTimeMillis();
         recallDao.insert(recall);
     }
 
+    /**
+     * 用户标记误报：更新撤回状态并驱动自适应阈值上调（方案 §6/§12）。
+     */
+    public boolean markRecallFalsePositive(String dedupKey) {
+        if (dedupKey == null || dedupKey.isEmpty()) {
+            return false;
+        }
+        Long messageId = messageDao.findIdByDedupKey(dedupKey);
+        if (messageId == null) {
+            return false;
+        }
+        int updated = recallDao.updateStatusByMessageId(messageId, "FALSE_POSITIVE");
+        if (updated > 0) {
+            settings.recordRecallFalsePositive();
+            return true;
+        }
+        return false;
+    }
+
+    public boolean markRecallFalsePositiveByMessageId(long messageId) {
+        int updated = recallDao.updateStatusByMessageId(messageId, "FALSE_POSITIVE");
+        if (updated > 0) {
+            settings.recordRecallFalsePositive();
+            return true;
+        }
+        return false;
+    }
+
     public String recallStatusForDedupKey(String dedupKey) {
         return recallDao.statusByDedupKey(dedupKey);
+    }
+
+    public String recallSignalsForDedupKey(String dedupKey) {
+        return recallDao.signalsByDedupKey(dedupKey);
+    }
+
+    public float recallConfidenceForDedupKey(String dedupKey) {
+        Float value = recallDao.confidenceByDedupKey(dedupKey);
+        return value == null ? 0f : value;
     }
 
     public void recordEvent(NormalizationEvent event) {
@@ -217,11 +349,18 @@ public final class MessageRepository {
             return;
         }
         recordEvent(event.getType().name(), event.getPackageName(), event.getConversationKey(),
-                event.getConversationTitle(), event.getDetail(), event.getTimestamp());
+                event.getConversationTitle(), event.getDetail(), event.getTimestamp(),
+                event.getAppVersion());
     }
 
     public void recordEvent(String type, String packageName, String conversationKey,
                             String conversationTitle, String detail, long eventTime) {
+        recordEvent(type, packageName, conversationKey, conversationTitle, detail, eventTime, null);
+    }
+
+    public void recordEvent(String type, String packageName, String conversationKey,
+                            String conversationTitle, String detail, long eventTime,
+                            String appVersion) {
         try {
             long now = System.currentTimeMillis();
             String safeKey = conversationKey == null ? "" : conversationKey;
@@ -234,6 +373,7 @@ public final class MessageRepository {
             event.conversationKey = conversationKey;
             event.conversationTitle = conversationTitle;
             event.detail = detail == null ? "" : (detail.length() > 160 ? detail.substring(0, 160) : detail);
+            event.appVersion = appVersion;
             event.createdAt = now;
             eventDao.insert(event);
         } catch (Exception e) {
@@ -294,6 +434,23 @@ public final class MessageRepository {
         return deleted;
     }
 
+    /**
+     * Recall-Only 场景（方案 §13）：24h 滚动删除未撤回的普通消息，撤回消息保留。
+     */
+    public int pruneNonRecalledBefore(long cutoff) {
+        List<String> paths = mediaDao.pathsForNonRecalledBefore(cutoff);
+        int deleted = messageDao.deleteNonRecalledBefore(cutoff);
+        conversationDao.deleteEmpty();
+        senderDao.deleteOrphans();
+        for (String path : paths) {
+            mediaStore.deleteQuietly(path);
+        }
+        if (deleted > 0) {
+            Log.i(TAG, "pruneNonRecalled: messages=" + deleted);
+        }
+        return deleted;
+    }
+
     public void clearAll() {
         List<String> paths = mediaDao.allPaths();
         database.runInTransaction(() -> {
@@ -304,6 +461,13 @@ public final class MessageRepository {
             senderDao.deleteAll();
             eventDao.deleteAll();
         });
+        if (ftsAvailable) {
+            try {
+                MessageFts.clear(database.getOpenHelper().getWritableDatabase());
+            } catch (RuntimeException e) {
+                Log.w(TAG, "fts clear failed: " + e.getClass().getSimpleName());
+            }
+        }
         for (String path : paths) {
             mediaStore.deleteQuietly(path);
         }
@@ -334,7 +498,118 @@ public final class MessageRepository {
         String safeQuery = query == null ? "" : query.trim();
         String safeFilter = filter == null || filter.isEmpty() ? "all" : filter;
         int safeLimit = Math.max(1, Math.min(limit, 500));
+        if (!safeQuery.isEmpty()) {
+            String match = SearchTokenizer.matchQuery(safeQuery);
+            if (!match.isEmpty()) {
+                ensureSearchIndex();
+                if (ftsAvailable) {
+                    try {
+                        List<SearchRow> rows = searchByFts(match, safeFilter, safeLimit);
+                        if (!rows.isEmpty()) {
+                            return rows;
+                        }
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "fts search failed, fallback LIKE: "
+                                + e.getClass().getSimpleName());
+                    }
+                }
+            }
+        }
         return messageDao.search(safeQuery, safeFilter, safeLimit);
+    }
+
+    private List<SearchRow> searchByFts(String match, String filter, int limit) {
+        StringBuilder sql = new StringBuilder();
+        sql.append("SELECT m.id AS id, m.text AS text, m.kind AS kind, m.timestamp AS timestamp, ")
+                .append("c.id AS conversationId, c.title AS conversationTitle, s.name AS senderName, ")
+                .append("r.id AS recallId ")
+                .append("FROM messages m ")
+                .append("INNER JOIN message_fts f ON f.dedupKey = m.dedupKey ")
+                .append("INNER JOIN conversations c ON m.conversationId = c.id ")
+                .append("LEFT JOIN senders s ON m.senderId = s.id ")
+                .append("LEFT JOIN recalls r ON r.messageId = m.id ")
+                .append("WHERE message_fts MATCH ? AND (");
+        if ("media".equals(filter)) {
+            sql.append("m.kind IN ('IMAGE','VIDEO','VOICE','FILE')");
+        } else if ("recall".equals(filter)) {
+            sql.append("r.id IS NOT NULL");
+        } else {
+            sql.append("1 = 1");
+        }
+        sql.append(") ORDER BY m.timestamp DESC LIMIT ").append(limit);
+        return messageDao.searchRaw(new SimpleSQLiteQuery(sql.toString(), new Object[]{match}));
+    }
+
+    /**
+     * 建立/校验 FTS 影子表，并在升级后为历史消息补建索引（方案 §6）。
+     */
+    public void ensureSearchIndex() {
+        synchronized (ftsLock) {
+            if (ftsChecked) {
+                return;
+            }
+            try {
+                SupportSQLiteDatabase db = database.getOpenHelper().getWritableDatabase();
+                ftsAvailable = MessageFts.create(db);
+                if (ftsAvailable) {
+                    long messages = scalarLong(db, "SELECT COUNT(*) FROM messages");
+                    long indexed = scalarLong(db, "SELECT COUNT(*) FROM message_fts");
+                    if (indexed < messages) {
+                        MessageFts.clear(db);
+                        rebuildIndex(db);
+                    }
+                }
+            } catch (RuntimeException e) {
+                ftsAvailable = false;
+                Log.w(TAG, "fts init failed, fallback LIKE: " + e.getClass().getSimpleName());
+            } finally {
+                ftsChecked = true;
+            }
+        }
+    }
+
+    private void rebuildIndex(SupportSQLiteDatabase db) {
+        try (Cursor cursor = db.query("SELECT m.dedupKey, m.text, c.title, s.name "
+                + "FROM messages m INNER JOIN conversations c ON m.conversationId = c.id "
+                + "LEFT JOIN senders s ON m.senderId = s.id")) {
+            while (cursor.moveToNext()) {
+                String dedupKey = cursor.getString(0);
+                String text = cursor.getString(1);
+                String title = cursor.isNull(2) ? "" : cursor.getString(2);
+                String sender = cursor.isNull(3) ? "" : cursor.getString(3);
+                MessageFts.index(db, dedupKey, buildFtsContent(text, title, sender));
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "fts rebuild failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void indexFts(MsgEnvelope envelope, String conversationTitle, String senderName) {
+        try {
+            SupportSQLiteDatabase db = database.getOpenHelper().getWritableDatabase();
+            MessageFts.index(db, envelope.getDedupKey(),
+                    buildFtsContent(envelope.getText(), conversationTitle, senderName));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "fts index failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static String buildFtsContent(String text, String conversationTitle, String senderName) {
+        StringBuilder builder = new StringBuilder();
+        builder.append(SearchTokenizer.segment(text)).append(' ')
+                .append(SearchTokenizer.segment(conversationTitle)).append(' ')
+                .append(SearchTokenizer.segment(senderName)).append(' ')
+                .append(Pinyin.full(conversationTitle)).append(' ')
+                .append(Pinyin.initials(conversationTitle)).append(' ')
+                .append(Pinyin.full(senderName)).append(' ')
+                .append(Pinyin.initials(senderName));
+        return builder.toString().trim();
+    }
+
+    private static long scalarLong(SupportSQLiteDatabase db, String sql) {
+        try (Cursor cursor = db.query(sql)) {
+            return cursor.moveToFirst() ? cursor.getLong(0) : 0L;
+        }
     }
 
     public List<ArchiveMessageRow> archiveRows() {
@@ -417,6 +692,7 @@ public final class MessageRepository {
             entity.source = source == null ? "IMPORT" : source;
             entity.sha256 = media.getSha256();
             entity.createdAt = System.currentTimeMillis();
+            entity.state = MediaState.OK.name();
             return mediaDao.insert(entity);
         });
         if (previousPath[0] != null && !previousPath[0].equals(media.getPath())) {
@@ -474,6 +750,13 @@ public final class MessageRepository {
 
     public ConversationEntity findConversation(long id) {
         return conversationDao.findById(id);
+    }
+
+    public boolean setConversationBlacklisted(String conversationKey, boolean blacklisted) {
+        if (conversationKey == null || conversationKey.isEmpty()) {
+            return false;
+        }
+        return conversationDao.setBlacklisted(conversationKey, blacklisted) > 0;
     }
 
     public String getDatabasePath() {

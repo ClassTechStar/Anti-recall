@@ -8,6 +8,7 @@ package com.qsboy.antirecall.data.entity;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.room.ColumnInfo;
 import androidx.room.Entity;
 import androidx.room.ForeignKey;
 import androidx.room.Index;
@@ -46,4 +47,9 @@ public class MediaEntity {
     public String sha256;
 
     public long createdAt;
+
+    /** 媒体三态：OK / MISSING / TOO_LARGE（方案 §5.5）。 */
+    @NonNull
+    @ColumnInfo(defaultValue = "'OK'")
+    public String state = "OK";
 }

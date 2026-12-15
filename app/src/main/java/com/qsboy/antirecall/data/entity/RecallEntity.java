@@ -7,6 +7,7 @@
 package com.qsboy.antirecall.data.entity;
 
 import androidx.annotation.NonNull;
+import androidx.room.ColumnInfo;
 import androidx.room.Entity;
 import androidx.room.ForeignKey;
 import androidx.room.Index;
@@ -41,4 +42,9 @@ public class RecallEntity {
     public String inferredBy = "NOTIFICATION";
 
     public long createdAt;
+
+    /** 命中的信号集合（逗号分隔），如 NOTIFICATION_UPDATED,NOTIFICATION_REMOVED。 */
+    @NonNull
+    @ColumnInfo(defaultValue = "''")
+    public String signals = "";
 }

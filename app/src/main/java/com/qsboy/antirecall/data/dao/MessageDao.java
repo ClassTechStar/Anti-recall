@@ -11,6 +11,8 @@ import androidx.room.Dao;
 import androidx.room.Insert;
 import androidx.room.OnConflictStrategy;
 import androidx.room.Query;
+import androidx.room.RawQuery;
+import androidx.sqlite.db.SupportSQLiteQuery;
 
 import com.qsboy.antirecall.data.entity.MessageEntity;
 import com.qsboy.antirecall.data.model.ArchiveMessageRow;
@@ -30,6 +32,24 @@ public interface MessageDao {
     @Query("SELECT id FROM messages WHERE dedupKey = :dedupKey LIMIT 1")
     Long findIdByDedupKey(String dedupKey);
 
+    @Query("SELECT * FROM messages WHERE dedupKey = :dedupKey LIMIT 1")
+    MessageEntity findByDedupKey(String dedupKey);
+
+    @Query("SELECT m.text FROM messages m WHERE m.conversationId = :conversationId "
+            + "AND m.senderId = :senderId AND m.timestamp >= :fromTs AND m.timestamp <= :toTs "
+            + "ORDER BY m.timestamp DESC LIMIT 8")
+    List<String> recentTexts(long conversationId, long senderId, long fromTs, long toTs);
+
+    /**
+     * FTS 影子表检索（方案 §6）。查询由 MessageRepository 用 SearchTokenizer 构造。
+     */
+    @RawQuery
+    List<SearchRow> searchRaw(SupportSQLiteQuery query);
+
+    @Query("DELETE FROM messages WHERE timestamp < :cutoff "
+            + "AND id NOT IN (SELECT messageId FROM recalls)")
+    int deleteNonRecalledBefore(long cutoff);
+
     @Query("SELECT m.id AS id, m.text AS text, m.kind AS kind, m.timestamp AS timestamp, "
             + "c.id AS conversationId, c.title AS conversationTitle, s.name AS senderName, "
             + "r.id AS recallId "
@@ -39,7 +59,9 @@ public interface MessageDao {
             + "LEFT JOIN recalls r ON r.messageId = m.id "
             + "WHERE (:query = '' OR m.text LIKE '%' || :query || '%' "
             + "OR c.title LIKE '%' || :query || '%' "
-            + "OR IFNULL(s.name, '') LIKE '%' || :query || '%') "
+            + "OR IFNULL(s.name, '') LIKE '%' || :query || '%' "
+            + "OR IFNULL(m.pinyinFull, '') LIKE '%' || :query || '%' "
+            + "OR IFNULL(m.pinyinInitials, '') LIKE '%' || :query || '%') "
             + "AND (:filter = 'all' "
             + "OR (:filter = 'media' AND m.kind IN ('IMAGE','VIDEO','VOICE','FILE')) "
             + "OR (:filter = 'recall' AND r.id IS NOT NULL)) "
@@ -73,7 +95,11 @@ public interface MessageDao {
             + "m.capturedAt AS capturedAt, m.hidden AS hidden, "
             + "s.name AS senderName, s.senderKey AS senderKey, "
             + "r.id AS recallId, r.status AS recallStatus, r.confidence AS recallConfidence, "
-            + "r.recalledAt AS recalledAt, md.localPath AS mediaPath, md.mime AS mediaMime "
+            + "r.recalledAt AS recalledAt, md.localPath AS mediaPath, md.mime AS mediaMime, "
+            + "md.state AS mediaState, m.parserVersion AS parserVersion, "
+            + "m.appVersion AS appVersion, m.confidence AS confidence, "
+            + "m.timestampPost AS timestampPost, m.timestampRecv AS timestampRecv, "
+            + "m.timestampMessage AS timestampMessage, r.signals AS recallSignals "
             + "FROM messages m "
             + "LEFT JOIN senders s ON m.senderId = s.id "
             + "LEFT JOIN recalls r ON r.messageId = m.id "

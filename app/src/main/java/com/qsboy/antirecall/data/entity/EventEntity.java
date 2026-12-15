@@ -37,5 +37,8 @@ public class EventEntity {
     @NonNull
     public String detail = "";
 
+    @Nullable
+    public String appVersion;
+
     public long createdAt;
 }

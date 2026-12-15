@@ -88,14 +88,17 @@ public class RecallAdapter extends ListAdapter<RecallRow, RecallAdapter.Holder> 
                     ? context.getString(R.string.message_sender_unknown) : row.senderName;
             binding.sender.setText(sender);
 
-            boolean suspected = !"RECALLED".equals(row.status);
-            binding.statusChip.setText(suspected
+            boolean falsePositive = "FALSE_POSITIVE".equals(row.status);
+            boolean suspected = !"RECALLED".equals(row.status) && !falsePositive;
+            binding.statusChip.setText(falsePositive
+                    ? context.getString(R.string.recall_status_false_positive)
+                    : suspected
                     ? context.getString(R.string.recall_status_suspected)
                     : context.getString(R.string.recall_status_recalled));
-            binding.statusChip.setBackgroundResource(suspected
+            binding.statusChip.setBackgroundResource(suspected || falsePositive
                     ? R.drawable.bg_chip_suspected : R.drawable.bg_chip_recall);
             binding.statusChip.setTextColor(ContextCompat.getColor(context,
-                    suspected ? R.color.warning_amber : R.color.recall_red));
+                    suspected || falsePositive ? R.color.warning_amber : R.color.recall_red));
 
             binding.body.setText(MessageText.display(context, row.kind, row.text));
 

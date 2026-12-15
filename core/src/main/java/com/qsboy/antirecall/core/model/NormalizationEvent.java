@@ -17,15 +17,23 @@ public final class NormalizationEvent {
     private final String conversationTitle;
     private final String detail;
     private final long timestamp;
+    private final String appVersion;
 
     public NormalizationEvent(EventType type, String packageName, String conversationKey,
                               String conversationTitle, String detail, long timestamp) {
+        this(type, packageName, conversationKey, conversationTitle, detail, timestamp, null);
+    }
+
+    public NormalizationEvent(EventType type, String packageName, String conversationKey,
+                              String conversationTitle, String detail, long timestamp,
+                              String appVersion) {
         this.type = type;
         this.packageName = packageName;
         this.conversationKey = conversationKey;
         this.conversationTitle = conversationTitle;
         this.detail = detail;
         this.timestamp = timestamp;
+        this.appVersion = appVersion;
     }
 
     public EventType getType() {
@@ -50,5 +58,9 @@ public final class NormalizationEvent {
 
     public long getTimestamp() {
         return timestamp;
+    }
+
+    public String getAppVersion() {
+        return appVersion;
     }
 }

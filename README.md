@@ -11,23 +11,31 @@
 
 ```
 通知监听 ─┐
-无障碍增强 ┼─► NotificationNormalizer ─► CaptureFilterPolicy ─► Room + SQLCipher
-缓存媒体  ─┘        （MsgEnvelope）              │                       │
-                                                └─► RecallInferenceEngine ─┘
+无障碍增强 ┼─► RuleSet → NotificationNormalizer ─► CaptureFilterPolicy ─► BatchWriter → Room(SQLCipher + FTS4)
+缓存媒体  ─┘              （MsgEnvelope）                 │
+                                                         └─► RecallInferenceEngine ─┘
 ```
 
 - **Capture**：`NotificationListenerService` 为主路径，解析 MessagingStyle / 折叠通知 / 原始 postTime；
-  `AccessibilityService` 只识别「X撤回了一条消息」，不做全量抓屏。
-- **Normalizer**：统一输出 `MsgEnvelope`，规则来自 `core/src/main/resources/parsers/*.json`，
-  可按微信/QQ 版本替换，不把字段写死在代码里。
-- **RecallInference**：通知更新对比、通知移除、无障碍文本三路信号；
-  置信度 = 文案命中 0.6 + 时间窗 0.2 + sender 匹配 0.2，≥0.8 标「已撤回」，≥0.5 标「疑似」。
-- **Store**：单库多表（conversations / senders / messages / media / recalls / events），
-  `dedupKey` 唯一约束去重，WAL，后台单线程写入；数据库由 SQLCipher 加密，口令经 Android Keystore AES-GCM 包裹。
+  `AccessibilityService` 只识别「X撤回了一条消息」，不做全量抓屏；监听断开记录 `PERMISSION_LOST` 事件。
+- **RuleSet**：规则来自 `core/src/main/resources/parsers/*.json` 与 Ed25519 签名的本地规则包；
+  支持 `appVer` 版本路由、default 规则降置信度回退、`PARSER_MISS` 连续 20 次触发检查、
+  导入/回滚（`ruleset` 表 + `rollbackTo` 指针）；零外联，不内置网络拉取。
+- **Normalizer**：统一输出 `MsgEnvelope`，包含 postTime / MessagingStyle 消息时间 / 接收时间；
+  数字与时间守卫、`[N条]` 剥离、多行拆分、单聊自身名前缀守卫；规范化去重 + 近似重复（长文本编辑距离 ≤2）。
+- **RecallInference**：四路信号（通知更新 0.6 / 通知移除 0.3 / 无障碍抓屏 0.6 / 多设备同步 0.6）累加，
+  `score = Σsignals × sender 系数(1.0/0.7) × 时间窗系数(1.0/0.8)`；≥0.8「已撤回」、≥0.5「疑似」；
+  信号集合持久化到 `recalls.signals`；误报标记驱动本地自适应阈值（>2% 上调 0.05）。
+- **Store**：单库多表（conversations / senders / messages / media / recalls / events / ruleset），
+  `dedupKey` 唯一约束去重，WAL，单 IO 线程 + 批量写（≤50 条或 500ms 单事务）；
+  FTS4 影子表 `message_fts`（中文单字分词 + 拼音全拼/首字母，失败自动回退 LIKE）；
+  数据库由 SQLCipher 加密，口令经 Android Keystore AES-GCM 包裹；v1 旧库可无损迁移到 v2。
 - **Media**：路径①通知大图；路径②在用户授予「所有文件访问」后按 mtime 关联目标 App 缓存；
-  路径③长按消息用系统文件选择器手动关联。
+  路径③长按消息用系统文件选择器手动关联；媒体 `OK / MISSING / TOO_LARGE` 三态落库并在详情展示。
 - **UI**：会话 / 撤回 / 媒体画廊 / 设置四个标签页，全文搜索与筛选、会话与发送人黑名单、只存撤回模式、
-  媒体配额、统计诊断、主题切换、TXT/HTML/JSON 导出、加密备份与恢复；所有页面 `FLAG_SECURE` 禁止截屏。
+  场景预设（性能/隐私/只存撤回/老人机）、撤回误报标记与 Tab 徽标、消息详情、首启 3 步向导、隐私锁 PIN、
+  厂商自启动引导、诊断页脱敏诊断包导出、主题切换、TXT/HTML/JSON 导出、加密备份与恢复；
+  所有页面 `FLAG_SECURE` 禁止截屏。
 - **Backup**：Argon2id（64 MB / 3 次 / 2 并行）+ AES-256-GCM + HMAC-SHA256，格式 `ARBK/1`。
 
 ## 模块
@@ -74,6 +82,9 @@
 - 微信从「只备份通知文本」升级为 MessagingStyle 解析 + 撤回推断；QQ/TIM 通知路径同样适配。
 - 新增原始时间、去重、消息类型、会话/发送者维度、事件日志与保留期清理。
 - 新增媒体三路径、搜索、画廊、黑名单、只存撤回、配额清理、加密备份与导出、中英文资源。
+
+- V6 深度优化（解析器 v2、四信号撤回公式、Ed25519 规则包与回滚、FTS + 拼音、批量写、媒体三态、
+  场景预设、隐私锁、脱敏诊断导出）的实现清单与校验记录见 [docs/changelog-v6.md](docs/changelog-v6.md)。
 
 实施过程中记录的待实测/待确认项见 [docs/2026-open-questions.md](docs/2026-open-questions.md)。
 

@@ -55,7 +55,10 @@ class NotificationNormalizerTest {
         assertEquals("张三", envelope.getSender().getName());
         assertEquals("晚上 8:30 见", envelope.getText());
         assertEquals(ConversationType.PRIVATE, envelope.getConversationType());
-        assertEquals(BASE_TIME - 1000, envelope.getTimestamp());
+        // 方案 §5.3：原始时间 postTime 优先，MessagingStyle 时间单独保存在 messageTimestamp。
+        assertEquals(BASE_TIME, envelope.getTimestamp());
+        assertEquals(BASE_TIME, envelope.getPostTime());
+        assertEquals(BASE_TIME - 1000, envelope.getMessageTimestamp());
         assertEquals(MessageKind.TEXT, envelope.getKind());
         assertFalse(result.isRecallNotice());
     }
@@ -200,10 +203,14 @@ class NotificationNormalizerTest {
     void senderPrefixWorksAcrossMultilineBody() {
         RawNotification raw = notification("qq-multi", "家庭群", "张三: 第一行\n第二行", BASE_TIME).build();
 
-        MsgEnvelope envelope = normalizer.normalize(raw).getMessages().get(0);
+        NormalizationResult result = normalizer.normalize(raw);
 
-        assertEquals("张三", envelope.getSender().getName());
-        assertEquals("第一行\n第二行", envelope.getText());
+        // 方案 §6：多行按行拆成多条消息，并继承发送者前缀。
+        assertEquals(2, result.getMessages().size());
+        assertEquals("张三", result.getMessages().get(0).getSender().getName());
+        assertEquals("第一行", result.getMessages().get(0).getText());
+        assertEquals("张三", result.getMessages().get(1).getSender().getName());
+        assertEquals("第二行", result.getMessages().get(1).getText());
     }
 
     @Test
@@ -225,5 +232,35 @@ class NotificationNormalizerTest {
         assertNotNull(registry.resolve("com.tencent.tim"));
         assertTrue(registry.hasSpecificConfig(WECHAT));
         assertFalse(registry.hasSpecificConfig("com.example.chat"));
+    }
+
+    @Test
+    void splitsBracketCountPrefixAndGuardsNumericSender() {
+        RawNotification wrapped = notification("wx-bracket", "家庭群(5)", "[2条] 张三: 大家好", BASE_TIME)
+                .build();
+        MsgEnvelope envelope = normalizer.normalize(wrapped).getMessages().get(0);
+        assertEquals("张三", envelope.getSender().getName());
+        assertEquals("大家好", envelope.getText());
+
+        RawNotification score = notification("wx-score", "家庭群", "3:2 比分", BASE_TIME).build();
+        MsgEnvelope scoreEnvelope = normalizer.normalize(score).getMessages().get(0);
+        assertEquals("3:2 比分", scoreEnvelope.getText());
+        assertEquals("家庭群", scoreEnvelope.getSender().getName());
+    }
+
+    @Test
+    void groupTitleHintsClassifyGroupWithoutMemberSuffix() {
+        RawNotification raw = notification("wx-hint", "项目群", "张三: 大家好", BASE_TIME).build();
+        MsgEnvelope envelope = normalizer.normalize(raw).getMessages().get(0);
+        assertEquals(ConversationType.GROUP, envelope.getConversationType());
+    }
+
+    @Test
+    void selfPrefixInPrivateChatDoesNotBecomeGroup() {
+        RawNotification raw = notification("wx-self", "张三", "我: 好的", BASE_TIME).build();
+        MsgEnvelope envelope = normalizer.normalize(raw).getMessages().get(0);
+        assertEquals(ConversationType.PRIVATE, envelope.getConversationType());
+        assertEquals("我", envelope.getSender().getName());
+        assertEquals("好的", envelope.getText());
     }
 }

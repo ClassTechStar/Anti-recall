@@ -45,4 +45,8 @@ public class MediaRow {
     @Nullable
     @ColumnInfo(name = "senderName")
     public String senderName;
+
+    @Nullable
+    @ColumnInfo(name = "state")
+    public String state;
 }

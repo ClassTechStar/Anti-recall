@@ -54,7 +54,7 @@ public class RecallListFragment extends Fragment {
 
             @Override
             public void onLongClick(RecallRow row) {
-                copy(row);
+                showActions(row);
             }
         });
         binding.recycler.setAdapter(adapter);
@@ -75,6 +75,51 @@ public class RecallListFragment extends Fragment {
         super.onDestroyView();
         binding = null;
         adapter = null;
+    }
+
+    private void showActions(RecallRow row) {
+        boolean canMark = !"FALSE_POSITIVE".equals(row.status);
+        String[] actions = canMark
+                ? new String[]{getString(R.string.action_copy),
+                getString(R.string.recall_mark_false_positive)}
+                : new String[]{getString(R.string.action_copy)};
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                .setTitle(MessageText.display(requireContext(), row.kind, row.text))
+                .setItems(actions, (dialog, which) -> {
+                    if (which == 0) {
+                        copy(row);
+                    } else if (which == 1) {
+                        markFalsePositive(row);
+                    }
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void markFalsePositive(RecallRow row) {
+        App app = App.get();
+        if (app == null || app.getRepository() == null || app.getIoExecutor() == null) {
+            return;
+        }
+        app.getIoExecutor().execute(() -> {
+            boolean ok = app.getRepository().markRecallFalsePositiveByMessageId(row.messageId);
+            if (ok && app.getCoordinator() != null) {
+                app.getCoordinator().refreshRecallThreshold();
+            }
+            int threshold = Math.round((app.getSettings() == null
+                    ? 0.8f : app.getSettings().getRecallThreshold()) * 100);
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> {
+                    if (!isAdded()) {
+                        return;
+                    }
+                    Toast.makeText(requireContext(), ok
+                                    ? getString(R.string.recall_false_positive_done, threshold)
+                                    : getString(R.string.recall_false_positive_failed),
+                            Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
     }
 
     private void copy(RecallRow row) {

@@ -9,5 +9,7 @@ package com.qsboy.antirecall.core.recall;
 public enum RecallReason {
     NOTIFICATION_UPDATED,
     NOTIFICATION_REMOVED,
-    ACCESSIBILITY_TEXT
+    ACCESSIBILITY_TEXT,
+    /** 多设备同步（方案 §5.4 信号 D，与信号 C 同权重）。 */
+    SYNC_TEXT
 }

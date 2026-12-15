@@ -32,16 +32,22 @@ import com.qsboy.antirecall.App;
 import com.qsboy.antirecall.BuildConfig;
 import com.qsboy.antirecall.R;
 import com.qsboy.antirecall.backup.BackupManager;
+import com.qsboy.antirecall.core.rules.RulePack;
 import com.qsboy.antirecall.data.MessageRepository;
 import com.qsboy.antirecall.data.RetentionScheduler;
+import com.qsboy.antirecall.data.RuleSetRepository;
 import com.qsboy.antirecall.data.SettingsRepository;
+import com.qsboy.antirecall.data.entity.RuleSetEntity;
 import com.qsboy.antirecall.databinding.FragmentSettingsBinding;
 import com.qsboy.antirecall.export.ExportManager;
+import com.qsboy.antirecall.util.AutoStartHelper;
 import com.qsboy.antirecall.util.PermissionHelper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.List;
 
 public class SettingsFragment extends Fragment {
 
@@ -69,6 +75,10 @@ public class SettingsFragment extends Fragment {
             registerForActivityResult(new ActivityResultContracts.OpenDocument(),
                     uri -> showRestorePasswordDialog(uri));
 
+    private final ActivityResultLauncher<String[]> rulePackLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(),
+                    this::importRulePack);
+
     @Nullable
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
@@ -87,6 +97,7 @@ public class SettingsFragment extends Fragment {
         }
 
         bindSwitches(settings);
+        bindRuleControls(settings);
         binding.rowRetention.setOnClickListener(view1 -> showRetentionDialog(settings));
         binding.btnNotificationAccess.setOnClickListener(view1 ->
                 PermissionHelper.openNotificationAccess(requireContext()));
@@ -148,7 +159,10 @@ public class SettingsFragment extends Fragment {
         SettingsRepository settings = App.get() == null ? null : App.get().getSettings();
         if (settings != null) {
             updateBlacklist(settings);
+            updateScene(settings);
+            syncSwitches(settings);
         }
+        refreshRuleStatus();
     }
 
     @Override
@@ -195,6 +209,287 @@ public class SettingsFragment extends Fragment {
                 App.get().getCoordinator().flushPending();
             }
         });
+        binding.switchRecallNotify.setChecked(settings.isRecallNotifyEnabled());
+        binding.switchRecallNotify.setOnCheckedChangeListener((button, checked) ->
+                settings.setRecallNotifyEnabled(checked));
+        binding.switchScreenCapture.setChecked(settings.isScreenCaptureEnabled());
+        binding.switchScreenCapture.setOnCheckedChangeListener((button, checked) ->
+                settings.setScreenCaptureEnabled(checked));
+        binding.switchPrivacyLock.setChecked(
+                settings.isPrivacyLockEnabled() && settings.hasPrivacyPin());
+        binding.switchPrivacyLock.setOnCheckedChangeListener((button, checked) ->
+                onPrivacyLockToggled(settings, checked));
+    }
+
+    private void syncSwitches(SettingsRepository settings) {
+        binding.switchCapture.setChecked(settings.isCaptureEnabled());
+        binding.switchIgnoreSelf.setChecked(settings.isIgnoreSelf());
+        binding.switchIgnoreGroupSystem.setChecked(settings.isIgnoreGroupSystem());
+        binding.switchMedia.setChecked(settings.isMediaCaptureEnabled());
+        binding.switchAlerts.setChecked(settings.isAlertsEnabled());
+        binding.switchRemovalSuspects.setChecked(settings.isRemovalSuspectsEnabled());
+        binding.switchMediaScan.setChecked(settings.isMediaScanEnabled());
+        binding.switchOnlyRecalled.setChecked(settings.isOnlyRecalled());
+        binding.switchRecallNotify.setChecked(settings.isRecallNotifyEnabled());
+        binding.switchScreenCapture.setChecked(settings.isScreenCaptureEnabled());
+        binding.switchPrivacyLock.setChecked(
+                settings.isPrivacyLockEnabled() && settings.hasPrivacyPin());
+    }
+
+    private void bindRuleControls(SettingsRepository settings) {
+        binding.rowImportRule.setOnClickListener(view ->
+                rulePackLauncher.launch(new String[]{"application/json", "*/*"}));
+        binding.rowRollbackRule.setOnClickListener(view -> rollbackRulePack());
+        binding.rowScene.setOnClickListener(view -> showSceneDialog(settings));
+        binding.btnAutoStart.setOnClickListener(view -> showAutoStartGuide());
+        updateScene(settings);
+    }
+
+    private void updateScene(SettingsRepository settings) {
+        if (binding == null) {
+            return;
+        }
+        String scene = settings.getScenePreset();
+        int label;
+        if (SettingsRepository.SCENE_PERFORMANCE.equals(scene)) {
+            label = R.string.scene_performance;
+        } else if (SettingsRepository.SCENE_PRIVACY.equals(scene)) {
+            label = R.string.scene_privacy;
+        } else if (SettingsRepository.SCENE_RECALL_ONLY.equals(scene)) {
+            label = R.string.scene_recall_only;
+        } else if (SettingsRepository.SCENE_ELDER.equals(scene)) {
+            label = R.string.scene_elder;
+        } else {
+            label = R.string.scene_standard;
+        }
+        binding.sceneValue.setText(label);
+    }
+
+    private void showSceneDialog(SettingsRepository settings) {
+        String[] scenes = {
+                SettingsRepository.SCENE_CUSTOM,
+                SettingsRepository.SCENE_PERFORMANCE,
+                SettingsRepository.SCENE_PRIVACY,
+                SettingsRepository.SCENE_RECALL_ONLY,
+                SettingsRepository.SCENE_ELDER
+        };
+        String[] labels = {
+                getString(R.string.scene_standard),
+                getString(R.string.scene_performance),
+                getString(R.string.scene_privacy),
+                getString(R.string.scene_recall_only),
+                getString(R.string.scene_elder)
+        };
+        int checked = 0;
+        String current = settings.getScenePreset();
+        for (int i = 0; i < scenes.length; i++) {
+            if (scenes[i].equals(current)) {
+                checked = i;
+                break;
+            }
+        }
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.settings_scene_dialog)
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    boolean wasOnlyRecalled = settings.isOnlyRecalled();
+                    settings.applyScenePreset(scenes[which]);
+                    if (wasOnlyRecalled && !settings.isOnlyRecalled()
+                            && App.get() != null && App.get().getCoordinator() != null) {
+                        App.get().getCoordinator().flushPending();
+                    }
+                    updateScene(settings);
+                    syncSwitches(settings);
+                    dialog.dismiss();
+                    Toast.makeText(requireContext(), R.string.settings_scene_applied,
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void onPrivacyLockToggled(SettingsRepository settings, boolean checked) {
+        if (!checked) {
+            settings.setPrivacyLockEnabled(false);
+            return;
+        }
+        if (settings.hasPrivacyPin()) {
+            settings.setPrivacyLockEnabled(true);
+            return;
+        }
+        EditText input = new EditText(requireContext());
+        input.setHint(R.string.privacy_pin_hint);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.privacy_pin_set_title)
+                .setMessage(R.string.privacy_pin_set_message)
+                .setView(input)
+                .setCancelable(false)
+                .setNegativeButton(R.string.action_cancel, (dialog, which) -> {
+                    if (binding != null) {
+                        binding.switchPrivacyLock.setChecked(false);
+                    }
+                })
+                .setPositiveButton(R.string.action_confirm, (dialog, which) -> {
+                    String pin = input.getText().toString().trim();
+                    if (!pin.matches("\\d{4,8}")) {
+                        Toast.makeText(requireContext(), R.string.privacy_pin_invalid,
+                                Toast.LENGTH_SHORT).show();
+                        if (binding != null) {
+                            binding.switchPrivacyLock.setChecked(false);
+                        }
+                        return;
+                    }
+                    settings.setPrivacyPin(pin);
+                    settings.setPrivacyLockEnabled(true);
+                    Toast.makeText(requireContext(), R.string.privacy_pin_saved,
+                            Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private void showAutoStartGuide() {
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.settings_autostart_title)
+                .setMessage(getString(R.string.settings_autostart_message,
+                        AutoStartHelper.manufacturerLabel()))
+                .setNegativeButton(R.string.action_cancel, null)
+                .setPositiveButton(R.string.settings_autostart_open, (dialog, which) -> {
+                    boolean opened = AutoStartHelper.openAutoStartSettings(requireContext());
+                    if (!opened) {
+                        Toast.makeText(requireContext(), R.string.settings_autostart_fallback,
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .show();
+    }
+
+    private void refreshRuleStatus() {
+        App app = App.get();
+        if (binding == null || app == null || app.getRuleSetRepository() == null
+                || app.getIoExecutor() == null) {
+            return;
+        }
+        RuleSetRepository ruleSetRepository = app.getRuleSetRepository();
+        app.getIoExecutor().execute(() -> {
+            RuleSetEntity active = ruleSetRepository.active();
+            List<RuleSetEntity> all = ruleSetRepository.all();
+            boolean due = app.getSettings() != null && app.getSettings().isRuleCheckDue();
+            if (getActivity() == null) {
+                return;
+            }
+            getActivity().runOnUiThread(() -> {
+                if (binding == null || !isAdded() || active == null) {
+                    return;
+                }
+                String text = getString(R.string.settings_rule_status, active.ver,
+                        active.source, TimeFormat.format(requireContext(), active.appliedAt));
+                if (due) {
+                    text = text + "\n" + getString(R.string.settings_rule_check_due);
+                }
+                int rollbackTargets = 0;
+                for (RuleSetEntity entity : all) {
+                    if (!entity.ver.equals(active.ver)) {
+                        rollbackTargets++;
+                    }
+                }
+                if (rollbackTargets > 0) {
+                    text = text + "\n" + getString(R.string.settings_rule_rollback_targets,
+                            rollbackTargets);
+                }
+                binding.ruleStatusValue.setText(text);
+            });
+        });
+    }
+
+    private void importRulePack(Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        App app = App.get();
+        if (app == null || app.getRuleSetRepository() == null) {
+            return;
+        }
+        Toast.makeText(requireContext(), R.string.settings_rule_importing, Toast.LENGTH_SHORT).show();
+        app.getIoExecutor().execute(() -> {
+            String error = null;
+            String version = null;
+            try (InputStream input = requireContext().getContentResolver().openInputStream(uri)) {
+                if (input == null) {
+                    throw new IllegalStateException("openInputStream failed");
+                }
+                byte[] bytes = readLimited(input, 1024 * 1024);
+                RulePack pack = app.getRuleSetRepository().importSignedPack(bytes);
+                version = pack.getVersionString();
+                if (app.getCoordinator() != null) {
+                    app.getCoordinator().reloadRules();
+                }
+                if (app.getSettings() != null) {
+                    app.getSettings().setRuleCheckDue(false);
+                }
+            } catch (Exception e) {
+                error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            String finalVersion = version;
+            String finalError = error;
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> {
+                    if (!isAdded()) {
+                        return;
+                    }
+                    if (finalError == null) {
+                        Toast.makeText(requireContext(),
+                                getString(R.string.settings_rule_imported, finalVersion),
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(requireContext(),
+                                getString(R.string.settings_rule_import_failed, finalError),
+                                Toast.LENGTH_LONG).show();
+                    }
+                    refreshRuleStatus();
+                });
+            }
+        });
+    }
+
+    private void rollbackRulePack() {
+        App app = App.get();
+        if (app == null || app.getRuleSetRepository() == null) {
+            return;
+        }
+        app.getIoExecutor().execute(() -> {
+            String ver = app.getRuleSetRepository().rollback();
+            if (ver != null && app.getCoordinator() != null) {
+                app.getCoordinator().reloadRules();
+            }
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> {
+                    if (!isAdded()) {
+                        return;
+                    }
+                    Toast.makeText(requireContext(),
+                            ver == null ? getString(R.string.settings_rule_rollback_none)
+                                    : getString(R.string.settings_rule_rollback_done, ver),
+                            Toast.LENGTH_SHORT).show();
+                    refreshRuleStatus();
+                });
+            }
+        });
+    }
+
+    private static byte[] readLimited(InputStream input, int maxBytes) throws java.io.IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new java.io.IOException("rule pack too large");
+            }
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
     }
 
     private void updateRetention(SettingsRepository settings) {

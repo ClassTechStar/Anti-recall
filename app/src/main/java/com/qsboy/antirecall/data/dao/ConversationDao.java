@@ -38,6 +38,9 @@ public interface ConversationDao {
     @Query("UPDATE conversations SET remark = :remark WHERE id = :id")
     void setRemark(long id, String remark);
 
+    @Query("UPDATE conversations SET blacklisted = :blacklisted WHERE convKey = :convKey")
+    int setBlacklisted(String convKey, boolean blacklisted);
+
     @Query("SELECT c.id AS id, c.title AS title, c.packageName AS packageName, c.type AS type, "
             + "c.lastMessageAt AS lastMessageAt, c.pinned AS pinned, "
             + "(SELECT m.text FROM messages m WHERE m.conversationId = c.id ORDER BY m.timestamp DESC LIMIT 1) AS lastText, "

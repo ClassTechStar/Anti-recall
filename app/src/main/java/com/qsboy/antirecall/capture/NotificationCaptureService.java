@@ -83,6 +83,12 @@ public class NotificationCaptureService extends NotificationListenerService {
         App app = App.get();
         if (app != null) {
             app.setListenerConnected(false);
+            if (app.getRepository() != null) {
+                app.getRepository().recordEvent(
+                        com.qsboy.antirecall.core.model.EventType.PERMISSION_LOST.name(),
+                        null, null, null, "listener_disconnected",
+                        System.currentTimeMillis());
+            }
         }
         CaptureNotifications.postListenerLost(this);
         try {

@@ -19,11 +19,14 @@ import com.qsboy.antirecall.core.filter.FilterDecision;
 import com.qsboy.antirecall.core.media.MediaExtensions;
 import com.qsboy.antirecall.core.media.MediaFileInfo;
 import com.qsboy.antirecall.core.model.EventType;
+import com.qsboy.antirecall.core.model.MediaState;
 import com.qsboy.antirecall.core.model.MessageKind;
 import com.qsboy.antirecall.core.model.MsgEnvelope;
+import com.qsboy.antirecall.core.model.NormalizationEvent;
 import com.qsboy.antirecall.core.model.RawNotification;
 import com.qsboy.antirecall.core.parse.NotificationNormalizer;
 import com.qsboy.antirecall.core.parse.NormalizationResult;
+import com.qsboy.antirecall.core.parse.ParserConfig;
 import com.qsboy.antirecall.core.parse.ParserRegistry;
 import com.qsboy.antirecall.core.privacy.LogRedactor;
 import com.qsboy.antirecall.core.recall.RecallCandidate;
@@ -32,13 +35,16 @@ import com.qsboy.antirecall.core.recall.RecallInferenceEngine;
 import com.qsboy.antirecall.core.recall.RecallSignal;
 import com.qsboy.antirecall.core.recall.RecallStatus;
 import com.qsboy.antirecall.core.time.Clock;
+import com.qsboy.antirecall.data.MessageBatchWriter;
 import com.qsboy.antirecall.data.MessageRepository;
+import com.qsboy.antirecall.data.RuleSetRepository;
 import com.qsboy.antirecall.data.SettingsRepository;
 import com.qsboy.antirecall.media.MediaScanner;
 import com.qsboy.antirecall.media.MediaStoreHelper;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,7 +52,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
 /**
- * 把三条捕获路径汇入同一管线：Normalizer -> Filter -> Store -> RecallInference。
+ * 把三条捕获路径汇入同一管线：规则路由 -> Normalizer -> Filter -> BatchStore -> RecallInference。
  * 所有耗时操作都在单线程 IO executor 上，主线程只做通知字段提取。
  */
 public final class CaptureCoordinator {
@@ -54,6 +60,7 @@ public final class CaptureCoordinator {
     private static final String TAG = "Capture";
     private static final int PENDING_LIMIT = 500;
     private static final long PENDING_TTL_MS = 24L * 60 * 60 * 1000;
+    private static final int PARSER_MISS_STREAK_LIMIT = 20;
 
     private final Context context;
     private final MessageRepository repository;
@@ -61,25 +68,34 @@ public final class CaptureCoordinator {
     private final MediaStoreHelper mediaStore;
     private final MediaScanner mediaScanner;
     private final ExecutorService executor;
+    private final RuleSetRepository ruleSetRepository;
+    private final MessageBatchWriter batchWriter;
 
-    private final NotificationNormalizer normalizer;
-    private final RecallInferenceEngine engine;
+    private volatile ParserRegistry registry;
+    private volatile NotificationNormalizer normalizer;
+    private volatile RecallInferenceEngine engine;
+    private boolean rulesLoaded;
     private final LinkedHashMap<String, PendingMessage> pending = new LinkedHashMap<>();
+    private final Map<String, Integer> parserMissStreak = new HashMap<>();
 
     private volatile boolean seeded;
 
     public CaptureCoordinator(Context context, MessageRepository repository,
                               SettingsRepository settings, MediaStoreHelper mediaStore,
-                              MediaScanner mediaScanner, ExecutorService executor) {
+                              MediaScanner mediaScanner, ExecutorService executor,
+                              RuleSetRepository ruleSetRepository, MessageBatchWriter batchWriter) {
         this.context = context.getApplicationContext();
         this.repository = repository;
         this.settings = settings;
         this.mediaStore = mediaStore;
         this.mediaScanner = mediaScanner;
         this.executor = executor;
-        ParserRegistry registry = loadRegistry();
-        this.normalizer = new NotificationNormalizer(registry, Clock.SYSTEM);
-        this.engine = new RecallInferenceEngine(registry, RecallConfig.defaults(), Clock.SYSTEM);
+        this.ruleSetRepository = ruleSetRepository;
+        this.batchWriter = batchWriter;
+        ParserRegistry defaults = loadRegistry();
+        this.registry = defaults;
+        this.normalizer = new NotificationNormalizer(defaults, Clock.SYSTEM);
+        this.engine = createEngine(defaults);
     }
 
     public void post(NotificationSnapshot snapshot) {
@@ -104,7 +120,68 @@ public final class CaptureCoordinator {
     }
 
     public void ensureSeeded() {
-        executor.execute(this::seedOnce);
+        executor.execute(this::ensureReady);
+    }
+
+    /**
+     * 规则包导入/回滚后重载解析规则（保持当前阈值，重置撤回引擎上下文）。
+     */
+    public void reloadRules() {
+        executor.execute(() -> {
+            batchWriter.flushNow();
+            rulesLoaded = false;
+            seeded = false;
+            loadActiveRules();
+            seedOnce();
+        });
+    }
+
+    /**
+     * 自适应阈值变更后同步到撤回引擎。
+     */
+    public void refreshRecallThreshold() {
+        RecallInferenceEngine current = engine;
+        if (current != null) {
+            current.setRecalledThreshold(settings.getRecallThreshold());
+        }
+    }
+
+    public int parserMissStreak(String packageName) {
+        synchronized (parserMissStreak) {
+            Integer value = parserMissStreak.get(packageName);
+            return value == null ? 0 : value;
+        }
+    }
+
+    private RecallInferenceEngine createEngine(ParserRegistry parserRegistry) {
+        RecallConfig config = RecallConfig.builder()
+                .recalledThreshold(settings.getRecallThreshold())
+                .build();
+        return new RecallInferenceEngine(parserRegistry, config, Clock.SYSTEM);
+    }
+
+    private void ensureReady() {
+        if (!rulesLoaded) {
+            loadActiveRules();
+        }
+        seedOnce();
+    }
+
+    private void loadActiveRules() {
+        try {
+            ParserRegistry base = loadRegistry();
+            List<ParserConfig> overrides = ruleSetRepository == null
+                    ? java.util.Collections.emptyList() : ruleSetRepository.activeConfigs();
+            ParserRegistry next = overrides.isEmpty() ? base : base.withOverrides(overrides);
+            this.registry = next;
+            this.normalizer = new NotificationNormalizer(next, Clock.SYSTEM);
+            this.engine = createEngine(next);
+            this.seeded = false;
+        } catch (Exception e) {
+            Log.w(TAG, "rule load failed, use builtin: " + e.getClass().getSimpleName());
+        } finally {
+            rulesLoaded = true;
+        }
     }
 
     private void seedOnce() {
@@ -125,7 +202,7 @@ public final class CaptureCoordinator {
         if (raw == null || !CaptureTargets.isTarget(raw.getPackageName())) {
             return;
         }
-        seedOnce();
+        ensureReady();
 
         NormalizationResult result;
         try {
@@ -133,13 +210,14 @@ public final class CaptureCoordinator {
         } catch (Exception e) {
             repository.recordEvent(EventType.CAPTURE_FAILED.name(), raw.getPackageName(), null,
                     raw.getTitle(), "normalize:" + e.getClass().getSimpleName(),
-                    System.currentTimeMillis());
+                    System.currentTimeMillis(), raw.getTargetAppVersion());
             return;
         }
 
-        for (com.qsboy.antirecall.core.model.NormalizationEvent event : result.getEvents()) {
+        for (NormalizationEvent event : result.getEvents()) {
             repository.recordEvent(event);
         }
+        trackParserMisses(raw, result);
 
         CaptureFilterPolicy policy = new CaptureFilterPolicy(settings.buildFilter());
         MediaContext mediaContext = new MediaContext();
@@ -150,7 +228,8 @@ public final class CaptureCoordinator {
             if (!decision.isStore()) {
                 repository.recordEvent(EventType.CAPTURE_DROPPED.name(), message.getPackageName(),
                         message.getConversationKey(), message.getConversationTitle(),
-                        decision.getReason(), System.currentTimeMillis());
+                        decision.getReason(), System.currentTimeMillis(),
+                        message.getAppVersion());
                 continue;
             }
             MsgEnvelope enriched;
@@ -159,19 +238,22 @@ public final class CaptureCoordinator {
             } catch (Exception e) {
                 repository.recordEvent(EventType.MEDIA_UNAVAILABLE.name(), message.getPackageName(),
                         message.getConversationKey(), message.getConversationTitle(),
-                        e.getClass().getSimpleName(), System.currentTimeMillis());
-                enriched = message.toBuilder().mediaRef(null).build();
+                        e.getClass().getSimpleName(), System.currentTimeMillis(),
+                        message.getAppVersion());
+                enriched = message.toBuilder().mediaRef(null)
+                        .mediaState(MediaState.MISSING).build();
             }
             try {
                 if (settings.isOnlyRecalled()) {
                     rememberPending(enriched);
                 } else {
-                    repository.insert(enriched);
+                    batchWriter.enqueue(enriched);
                 }
             } catch (Exception e) {
                 repository.recordEvent(EventType.CAPTURE_FAILED.name(), message.getPackageName(),
                         message.getConversationKey(), message.getConversationTitle(),
-                        "insert:" + e.getClass().getSimpleName(), System.currentTimeMillis());
+                        "insert:" + e.getClass().getSimpleName(), System.currentTimeMillis(),
+                        message.getAppVersion());
             }
             // 即使入库失败/去重，也要交给撤回引擎维护活跃通知上下文。
             captured.add(enriched);
@@ -184,7 +266,44 @@ public final class CaptureCoordinator {
         }
     }
 
+    /**
+     * 连续 PARSER_MISS 计数（方案 §6）：达到 20 条记录事件并标记需要检查规则包更新。
+     */
+    private void trackParserMisses(RawNotification raw, NormalizationResult result) {
+        boolean miss = false;
+        for (NormalizationEvent event : result.getEvents()) {
+            if (event.getType() == EventType.PARSER_MISS) {
+                miss = true;
+                break;
+            }
+        }
+        if (!miss) {
+            if (!result.getMessages().isEmpty()) {
+                synchronized (parserMissStreak) {
+                    parserMissStreak.put(raw.getPackageName(), 0);
+                }
+            }
+            return;
+        }
+        int streak;
+        synchronized (parserMissStreak) {
+            Integer previous = parserMissStreak.get(raw.getPackageName());
+            streak = (previous == null ? 0 : previous) + 1;
+            parserMissStreak.put(raw.getPackageName(), streak);
+        }
+        if (streak >= PARSER_MISS_STREAK_LIMIT) {
+            synchronized (parserMissStreak) {
+                parserMissStreak.put(raw.getPackageName(), 0);
+            }
+            settings.setRuleCheckDue(true);
+            repository.recordEvent(EventType.RULE_CHECK_TRIGGERED.name(), raw.getPackageName(),
+                    null, null, "consecutive_parser_miss=" + streak,
+                    System.currentTimeMillis(), raw.getTargetAppVersion());
+        }
+    }
+
     private void handleRemoved(String notificationKey) {
+        ensureReady();
         try {
             applyCandidates(engine.onNotificationRemoved(notificationKey, System.currentTimeMillis()));
         } catch (Exception e) {
@@ -193,6 +312,7 @@ public final class CaptureCoordinator {
     }
 
     private void handleAccessibility(String packageName, String recallText) {
+        ensureReady();
         try {
             String conversationTitle = engine.latestConversationTitle(packageName);
             if (conversationTitle == null || conversationTitle.isEmpty()) {
@@ -210,6 +330,8 @@ public final class CaptureCoordinator {
         if (candidates == null || candidates.isEmpty()) {
             return;
         }
+        // 撤回记录可能引用刚入队消息，先刷新批量写队列保证外键/去重键可查。
+        batchWriter.flushNow();
         for (RecallCandidate candidate : candidates) {
             try {
                 if (candidate.getStatus() == RecallStatus.WEAK
@@ -227,6 +349,14 @@ public final class CaptureCoordinator {
                     }
                 }
                 repository.applyRecall(candidate);
+                if (candidate.getStatus() == RecallStatus.RECALLED) {
+                    settings.recordRecallDecision();
+                    RecallInferenceEngine current = engine;
+                    if (current != null) {
+                        current.setRecalledThreshold(settings.getRecallThreshold());
+                    }
+                    CaptureNotifications.postRecall(context, candidate);
+                }
             } catch (Exception e) {
                 Log.w(TAG, "apply recall failed: " + e.getClass().getSimpleName()
                         + " " + LogRedactor.describe(candidate.getPreviewText()));
@@ -322,6 +452,7 @@ public final class CaptureCoordinator {
             return message.getMediaRef() == null ? message : message.toBuilder().mediaRef(null).build();
         }
 
+        boolean mediaKind = MediaExtensions.isMediaKind(message.getKind());
         String ref = message.getMediaRef();
         if (ref != null && !ref.isEmpty()) {
             if (mediaStore.isManagedPath(ref)) {
@@ -332,23 +463,26 @@ public final class CaptureCoordinator {
                 return message.toBuilder()
                         .mediaRef(saved.getPath())
                         .mediaMime(saved.getMime())
+                        .mediaState(MediaState.OK)
                         .build();
             }
             repository.recordEvent(EventType.MEDIA_UNAVAILABLE.name(), message.getPackageName(),
                     message.getConversationKey(), message.getConversationTitle(),
-                    "unreadable_ref", System.currentTimeMillis());
-            return message.toBuilder().mediaRef(null).build();
+                    "unreadable_ref", System.currentTimeMillis(), message.getAppVersion());
+            return message.toBuilder().mediaRef(null)
+                    .mediaState(mediaKind ? MediaState.MISSING : null).build();
         }
 
         if (message.getKind() == MessageKind.IMAGE) {
             MediaStoreHelper.SavedMedia icon = saveLargeIcon(snapshot, mediaContext);
             if (icon != null) {
-                return message.toBuilder().mediaRef(icon.getPath()).mediaMime(icon.getMime()).build();
+                return message.toBuilder().mediaRef(icon.getPath())
+                        .mediaMime(icon.getMime()).mediaState(MediaState.OK).build();
             }
         }
 
         // 路径②：用户显式授予「所有文件访问」后，按 mtime 关联目标 App 缓存文件。
-        if (settings.isMediaScanEnabled() && MediaExtensions.isMediaKind(message.getKind())) {
+        if (settings.isMediaScanEnabled() && mediaKind) {
             long now = System.currentTimeMillis();
             long targetTime = message.getTimestamp() > 0 ? message.getTimestamp() : now;
             if (Math.abs(now - targetTime) <= 10L * 60 * 1000) {
@@ -360,14 +494,18 @@ public final class CaptureCoordinator {
                         return message.toBuilder()
                                 .mediaRef(saved.getPath())
                                 .mediaMime(saved.getMime())
+                                .mediaState(MediaState.OK)
                                 .build();
                     }
                 }
                 repository.recordEvent(EventType.MEDIA_UNAVAILABLE.name(),
                         message.getPackageName(), message.getConversationKey(),
                         message.getConversationTitle(), "scan_no_match",
-                        System.currentTimeMillis());
+                        System.currentTimeMillis(), message.getAppVersion());
             }
+        }
+        if (mediaKind) {
+            return message.toBuilder().mediaState(MediaState.MISSING).build();
         }
         return message;
     }

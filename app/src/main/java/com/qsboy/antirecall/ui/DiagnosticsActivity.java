@@ -6,10 +6,13 @@
 
 package com.qsboy.antirecall.ui;
 
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.format.Formatter;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 
 import com.qsboy.antirecall.App;
@@ -19,13 +22,20 @@ import com.qsboy.antirecall.data.MessageRepository;
 import com.qsboy.antirecall.data.entity.EventEntity;
 import com.qsboy.antirecall.data.model.CountRow;
 import com.qsboy.antirecall.databinding.ActivityDiagnosticsBinding;
+import com.qsboy.antirecall.export.DiagnosticsExporter;
 import com.qsboy.antirecall.util.PermissionHelper;
 
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 public class DiagnosticsActivity extends BaseActivity {
 
     private ActivityDiagnosticsBinding binding;
+
+    private final ActivityResultLauncher<String> exportLauncher =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("application/json"),
+                    this::exportTo);
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -43,7 +53,43 @@ public class DiagnosticsActivity extends BaseActivity {
         binding.btnMediaAccess.setOnClickListener(view ->
                 PermissionHelper.openMediaFileAccessSettings(this));
         binding.btnClearEvents.setOnClickListener(view -> clearEvents());
+        binding.btnExportDiagnostics.setOnClickListener(view ->
+                exportLauncher.launch("anti-recall-diagnostics.json"));
         load();
+    }
+
+    private void exportTo(Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        App app = App.get();
+        if (app == null || app.getRepository() == null) {
+            return;
+        }
+        Toast.makeText(this, R.string.diagnostics_export_running, Toast.LENGTH_SHORT).show();
+        app.getIoExecutor().execute(() -> {
+            String error = null;
+            try (OutputStream output = getContentResolver().openOutputStream(uri)) {
+                if (output == null) {
+                    throw new IllegalStateException("openOutputStream failed");
+                }
+                String json = DiagnosticsExporter.build(this, app.getRepository(),
+                        app.getRuleSetRepository(), app.getSettings());
+                output.write(json.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            String finalError = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                Toast.makeText(this, finalError == null
+                                ? getString(R.string.diagnostics_export_done)
+                                : getString(R.string.diagnostics_export_failed, finalError),
+                        Toast.LENGTH_SHORT).show();
+            });
+        });
     }
 
     private void load() {

@@ -46,34 +46,57 @@ class RecallInferenceEngineTest {
 
         assertEquals(1, candidates.size());
         RecallCandidate candidate = candidates.get(0);
-        assertEquals(1.0f, candidate.getConfidence(), 0.001f);
-        assertEquals(RecallStatus.RECALLED, candidate.getStatus());
+        // 方案 §5.4：信号 A=0.6 × sender 1.0 × 时间窗 1.0，单信号进入「疑似」，叠加信号 B 后升级。
+        assertEquals(0.6f, candidate.getConfidence(), 0.001f);
+        assertEquals(RecallStatus.SUSPECTED, candidate.getStatus());
         assertEquals(RecallReason.NOTIFICATION_UPDATED, candidate.getReason());
         assertEquals("晚上吃啥", candidate.getPreviewText());
+        assertEquals(List.of(RecallSignalType.NOTIFICATION_UPDATED), candidate.getSignals());
     }
 
     @Test
-    void textOnlyRecallStillReachesRecalledThreshold() {
+    void notificationUpdateThenRemovalAccumulatesToRecalled() {
+        postMessage("张三", "发错了", BASE_TIME);
+        RawNotification recall = recallNotification("张三", "张三撤回了一条消息", BASE_TIME + 5_000);
+        List<RecallCandidate> first = engine.onNotificationPosted(recall,
+                normalizer.normalize(recall).getMessages());
+        assertEquals(RecallStatus.SUSPECTED, first.get(0).getStatus());
+
+        List<RecallCandidate> upgraded = engine.onNotificationRemoved("wx-1", BASE_TIME + 8_000);
+
+        assertEquals(1, upgraded.size());
+        assertEquals(0.9f, upgraded.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallStatus.RECALLED, upgraded.get(0).getStatus());
+        assertEquals(List.of(RecallSignalType.NOTIFICATION_UPDATED, RecallSignalType.NOTIFICATION_REMOVED),
+                upgraded.get(0).getSignals());
+        assertEquals("NOTIFICATION_UPDATED,NOTIFICATION_REMOVED",
+                upgraded.get(0).getSignalsCsv());
+    }
+
+    @Test
+    void anonymousRecallTextUsesSenderUnknownFactor() {
         postMessage("张三", "抱歉发错了", BASE_TIME);
         RawNotification recall = recallNotification("张三", "撤回了一条消息", BASE_TIME + 3_000);
 
         List<RecallCandidate> candidates = engine.onNotificationPosted(recall, normalizer.normalize(recall).getMessages());
 
         assertEquals(1, candidates.size());
-        assertEquals(0.8f, candidates.get(0).getConfidence(), 0.001f);
-        assertEquals(RecallStatus.RECALLED, candidates.get(0).getStatus());
+        // 0.6 × 0.7 × 1.0 = 0.42（sender 未知系数 0.7），低于 0.5 只记录事件。
+        assertEquals(0.42f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallStatus.WEAK, candidates.get(0).getStatus());
     }
 
     @Test
-    void textOnlyRecallOutsideWindowIsSuspected() {
+    void namedRecallTextOutsideWindowIsWeak() {
         postMessage("张三", "很早的消息", BASE_TIME);
-        RawNotification recall = recallNotification("张三", "撤回了一条消息", BASE_TIME + 200_000);
+        RawNotification recall = recallNotification("张三", "张三撤回了一条消息", BASE_TIME + 200_000);
 
         List<RecallCandidate> candidates = engine.onNotificationPosted(recall, normalizer.normalize(recall).getMessages());
 
         assertEquals(1, candidates.size());
-        assertEquals(0.6f, candidates.get(0).getConfidence(), 0.001f);
-        assertEquals(RecallStatus.SUSPECTED, candidates.get(0).getStatus());
+        // 0.6 × 1.0 × 0.8 = 0.48，低于 0.5，仅事件。
+        assertEquals(0.48f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallStatus.WEAK, candidates.get(0).getStatus());
     }
 
     @Test
@@ -83,7 +106,7 @@ class RecallInferenceEngineTest {
         List<RecallCandidate> candidates = engine.onNotificationRemoved("wx-1", BASE_TIME + 1_000);
 
         assertEquals(1, candidates.size());
-        assertEquals(0.2f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(0.3f, candidates.get(0).getConfidence(), 0.001f);
         assertEquals(RecallStatus.WEAK, candidates.get(0).getStatus());
         assertEquals(RecallReason.NOTIFICATION_REMOVED, candidates.get(0).getReason());
     }
@@ -96,7 +119,8 @@ class RecallInferenceEngineTest {
                 new RecallSignal(WECHAT, "家庭群", "张三撤回了一条消息", BASE_TIME + 2_000));
 
         assertEquals(1, candidates.size());
-        assertEquals(1.0f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(0.6f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallStatus.SUSPECTED, candidates.get(0).getStatus());
         assertEquals(RecallReason.ACCESSIBILITY_TEXT, candidates.get(0).getReason());
     }
 
@@ -121,7 +145,8 @@ class RecallInferenceEngineTest {
                 new RecallSignal(WECHAT, "张三", "你撤回了一条消息", BASE_TIME + 1_000));
 
         assertEquals(1, candidates.size());
-        assertEquals(RecallStatus.RECALLED, candidates.get(0).getStatus());
+        assertEquals(0.6f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallStatus.SUSPECTED, candidates.get(0).getStatus());
     }
 
     @Test
@@ -179,8 +204,36 @@ class RecallInferenceEngineTest {
         List<RecallCandidate> candidates = engine.onNotificationPosted(recall, List.of());
 
         assertEquals(1, candidates.size());
-        assertEquals(RecallStatus.RECALLED, candidates.get(0).getStatus());
+        assertEquals(0.6f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallStatus.SUSPECTED, candidates.get(0).getStatus());
         assertEquals("重启前的消息", candidates.get(0).getPreviewText());
+    }
+
+    @Test
+    void adaptiveThresholdCanDowngradeRecalledToSuspected() {
+        engine.setRecalledThreshold(0.95f);
+        postMessage("张三", "发错了", BASE_TIME);
+        RawNotification recall = recallNotification("张三", "张三撤回了一条消息", BASE_TIME + 5_000);
+        engine.onNotificationPosted(recall, normalizer.normalize(recall).getMessages());
+        List<RecallCandidate> upgraded = engine.onNotificationRemoved("wx-1", BASE_TIME + 6_000);
+
+        assertEquals(1, upgraded.size());
+        assertEquals(0.9f, upgraded.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallStatus.SUSPECTED, upgraded.get(0).getStatus());
+    }
+
+    @Test
+    void syncSignalUsesSameWeightAsAccessibility() {
+        seed("张三", "张三", "多设备同步测试", BASE_TIME);
+
+        List<RecallCandidate> candidates = engine.onAccessibilitySignal(
+                new RecallSignal(WECHAT, "张三", "张三撤回了一条消息", BASE_TIME + 1_000,
+                        RecallSignalType.SYNC_TEXT));
+
+        assertEquals(1, candidates.size());
+        assertEquals(0.6f, candidates.get(0).getConfidence(), 0.001f);
+        assertEquals(RecallReason.SYNC_TEXT, candidates.get(0).getReason());
+        assertEquals(List.of(RecallSignalType.SYNC_TEXT), candidates.get(0).getSignals());
     }
 
     @Test

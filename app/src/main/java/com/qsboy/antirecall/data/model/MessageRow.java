@@ -60,4 +60,32 @@ public class MessageRow {
     @Nullable
     @ColumnInfo(name = "mediaMime")
     public String mediaMime;
+
+    @Nullable
+    @ColumnInfo(name = "mediaState")
+    public String mediaState;
+
+    @Nullable
+    @ColumnInfo(name = "parserVersion")
+    public String parserVersion;
+
+    @Nullable
+    @ColumnInfo(name = "appVersion")
+    public String appVersion;
+
+    @ColumnInfo(name = "confidence")
+    public float confidence;
+
+    @ColumnInfo(name = "timestampPost")
+    public long timestampPost;
+
+    @ColumnInfo(name = "timestampRecv")
+    public long timestampRecv;
+
+    @ColumnInfo(name = "timestampMessage")
+    public long timestampMessage;
+
+    @Nullable
+    @ColumnInfo(name = "recallSignals")
+    public String recallSignals;
 }

@@ -47,4 +47,8 @@ public class RecallRow {
     @Nullable
     @ColumnInfo(name = "senderName")
     public String senderName;
+
+    @Nullable
+    @ColumnInfo(name = "signals")
+    public String signals;
 }

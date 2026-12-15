@@ -23,7 +23,7 @@ public final class DedupKey {
                             String text, long timestamp) {
         long bucket = timestamp <= 0 ? 0 : timestamp / BUCKET_MS;
         String raw = packageName + "|" + conversationKey + "|" + senderKey + "|"
-                + (text == null ? "" : text) + "|" + bucket;
+                + TextNormalizer.normalize(text) + "|" + bucket;
         return Hashes.sha1Hex(raw);
     }
 }

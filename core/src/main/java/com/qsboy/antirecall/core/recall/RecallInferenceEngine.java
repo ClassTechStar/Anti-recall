@@ -16,30 +16,30 @@ import com.qsboy.antirecall.core.time.Clock;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 撤回推断引擎（方案 §6.4）。
+ * 撤回推理引擎（方案 §5.4）。
  *
- * <p>三条信号：
+ * <p>四路信号：
  * <ol>
- *   <li>同一通知被替换为撤回文案；</li>
- *   <li>通知在撤回窗口内被移除（弱信号，单独置信度 0.2）；</li>
- *   <li>无障碍聊天页出现「X撤回了一条消息」（增强路径）。</li>
+ *   <li>A 通知更新：通知文本被替换为撤回文案（0.6）；</li>
+ *   <li>B 通知移除：在撤回窗内被移除（0.3，单独为弱信号）；</li>
+ *   <li>C 抓屏命中：无障碍读到「X撤回了一条消息」（0.6）；</li>
+ *   <li>D 多设备同步：本地界面出现撤回文案（0.6，与 C 同权）。</li>
  * </ol>
- * 置信度 = 文案命中 0.6 + 时间窗 0.2 + sender 匹配 0.2；>=0.8 标已撤回，>=0.5 标疑似。
+ * score = Σsignals 加权 × sender 匹配系数(1.0/0.7) × 时间窗系数(1.0/0.8)；
+ * ≥0.8 标已撤回，0.5–0.8 标疑似，&lt;0.5 只记事件。同一消息的多路信号可累加升级。
  */
 public final class RecallInferenceEngine {
 
-    private static final float TEXT_HIT = 0.6f;
-    private static final float TIME_HIT = 0.2f;
-    private static final float SENDER_HIT = 0.2f;
-    private static final float REMOVAL_HIT = 0.2f;
     private static final long CLOCK_SKEW_MS = 5_000L;
     private static final int EMITTED_LIMIT = 4_096;
+    private static final int EVIDENCE_LIMIT = 4_096;
 
     private final ParserRegistry registry;
     private final RecallConfig config;
@@ -50,11 +50,26 @@ public final class RecallInferenceEngine {
     private final Map<String, List<MsgEnvelope>> recentByConversation = new LinkedHashMap<>();
     private final Map<String, ConversationInfo> conversationInfo = new LinkedHashMap<>();
     private final Map<String, Float> emitted = new LinkedHashMap<>();
+    private final Map<String, Evidence> evidenceByMessage = new LinkedHashMap<>();
+
+    private volatile float recalledThreshold;
 
     public RecallInferenceEngine(ParserRegistry registry, RecallConfig config, Clock clock) {
         this.registry = registry;
         this.config = config;
         this.clock = clock;
+        this.recalledThreshold = AdaptiveRecallThreshold.clamp(config.getRecalledThreshold());
+    }
+
+    /**
+     * 自适应阈值（方案 §6）：误报率升高后上调阈值，无需重启引擎。
+     */
+    public void setRecalledThreshold(float threshold) {
+        this.recalledThreshold = AdaptiveRecallThreshold.clamp(threshold);
+    }
+
+    public float getRecalledThreshold() {
+        return recalledThreshold;
     }
 
     public synchronized List<RecallCandidate> onNotificationPosted(RawNotification raw,
@@ -102,12 +117,26 @@ public final class RecallInferenceEngine {
             }
             if (target != null) {
                 RecallCandidate candidate = buildCandidate(target, notice, eventTime,
-                        RecallReason.NOTIFICATION_UPDATED);
-                if (candidate != null && markEmitted(candidate)) {
-                    out.add(candidate);
+                        RecallSignalType.NOTIFICATION_UPDATED);
+                if (candidate != null) {
+                    if (markEmitted(candidate)) {
+                        out.add(candidate);
+                    }
+                    // 撤回通知仍留在通知栏：保留一条关联原消息的活跃上下文，
+                    // 使后续通知移除信号 B 能在窗口内累加升级（方案 §5.4）。
+                    MsgEnvelope recalled = findMessage(target.messages, candidate.getMessageDedupKey());
+                    if (recalled != null) {
+                        Active recallActive = new Active(raw.getKey(), raw.getPackageName(),
+                                target.conversationKey, target.title, target.group, eventTime,
+                                new ArrayList<>(Collections.singletonList(recalled)));
+                        activeByKey.put(raw.getKey(), recallActive);
+                        latestByConversation.put(target.conversationKey, recallActive);
+                        trimActive();
+                    }
                 }
+            } else {
+                dropActive(raw.getKey());
             }
-            dropActive(raw.getKey());
             return out;
         }
 
@@ -130,7 +159,8 @@ public final class RecallInferenceEngine {
     }
 
     /**
-     * 通知被移除。注意：用户手动划掉通知也会触发该回调，因此单独这条信号只给 0.2（弱）。
+     * 通知被移除（信号 B）。仅当消息处于撤回窗内才会计分；
+     * 用户手动划掉通知也会触发该回调，因此单独这条信号只有 0.3（弱）。
      */
     public synchronized List<RecallCandidate> onNotificationRemoved(String notificationKey,
                                                                     long removedAt) {
@@ -146,16 +176,15 @@ public final class RecallInferenceEngine {
         if (distance < -CLOCK_SKEW_MS || distance > window) {
             return Collections.emptyList();
         }
-        RecallCandidate candidate = new RecallCandidate(
-                message.getDedupKey(), message.getPackageName(), message.getConversationKey(),
-                message.getConversationTitle(), message.getSender().getName(), message.getText(),
-                message.getTimestamp(), eventTime, REMOVAL_HIT,
-                RecallReason.NOTIFICATION_REMOVED,
-                statusOf(REMOVAL_HIT));
+        RecallCandidate candidate = evaluate(message, RecallSignalType.NOTIFICATION_REMOVED,
+                true, true, eventTime);
         return markEmitted(candidate)
                 ? Collections.singletonList(candidate) : Collections.<RecallCandidate>emptyList();
     }
 
+    /**
+     * 信号 C（无障碍抓屏）/ 信号 D（多设备同步）。
+     */
     public synchronized List<RecallCandidate> onAccessibilitySignal(RecallSignal signal) {
         if (signal == null || signal.getPackageName() == null) {
             return Collections.emptyList();
@@ -178,7 +207,7 @@ public final class RecallInferenceEngine {
 
         MsgEnvelope target = null;
         boolean senderMatch = false;
-        if (notice.hasRecaller()) {
+        if (notice.hasRecaller() || notice.isSelf()) {
             for (int i = recent.size() - 1; i >= 0; i--) {
                 MsgEnvelope message = recent.get(i);
                 if (matchesRecaller(message, notice, parser)) {
@@ -197,12 +226,9 @@ public final class RecallInferenceEngine {
 
         long distance = eventTime - target.getTimestamp();
         boolean withinWindow = distance >= -CLOCK_SKEW_MS && distance <= window;
-        float confidence = TEXT_HIT + (withinWindow ? TIME_HIT : 0f) + (senderMatch ? SENDER_HIT : 0f);
-        RecallCandidate candidate = new RecallCandidate(
-                target.getDedupKey(), target.getPackageName(), target.getConversationKey(),
-                target.getConversationTitle(), target.getSender().getName(), target.getText(),
-                target.getTimestamp(), eventTime, confidence,
-                RecallReason.ACCESSIBILITY_TEXT, statusOf(confidence));
+        RecallSignalType type = signal.getType() == RecallSignalType.SYNC_TEXT
+                ? RecallSignalType.SYNC_TEXT : RecallSignalType.ACCESSIBILITY_TEXT;
+        RecallCandidate candidate = evaluate(target, type, senderMatch, withinWindow, eventTime);
         return markEmitted(candidate)
                 ? Collections.singletonList(candidate) : Collections.<RecallCandidate>emptyList();
     }
@@ -221,6 +247,14 @@ public final class RecallInferenceEngine {
         latestByConversation.clear();
         recentByConversation.clear();
         conversationInfo.clear();
+        emitted.clear();
+        evidenceByMessage.clear();
+    }
+
+    /**
+     * 以当前生效阈值重新评估已发出候选的状态（逻辑保留给调用方查询阈值变化）。
+     */
+    public synchronized void resetEmitted() {
         emitted.clear();
     }
 
@@ -244,37 +278,52 @@ public final class RecallInferenceEngine {
     }
 
     private RecallCandidate buildCandidate(Active target, RecallNotice notice, long eventTime,
-                                           RecallReason reason) {
+                                           RecallSignalType signal) {
         if (target.messages.isEmpty()) {
             return null;
         }
         ParserConfig parser = registry.resolve(target.packageName);
         MsgEnvelope selected = null;
-        boolean senderMatch = false;
-        if (notice.hasRecaller()) {
+        boolean senderMatch;
+        if (notice.hasRecaller() || notice.isSelf()) {
             for (int i = target.messages.size() - 1; i >= 0; i--) {
                 MsgEnvelope message = target.messages.get(i);
                 if (matchesRecaller(message, notice, parser)) {
                     selected = message;
-                    senderMatch = true;
                     break;
                 }
             }
             if (selected == null) {
                 return null;
             }
+            senderMatch = true;
         } else {
             selected = target.messages.get(target.messages.size() - 1);
+            // 撤回文案未携带发送者：无法确认 sender 匹配，按 0.7 系数处理。
+            senderMatch = false;
         }
 
         long distance = eventTime - selected.getTimestamp();
         boolean withinWindow = distance >= -CLOCK_SKEW_MS
                 && distance <= config.windowFor(target.group);
-        float confidence = TEXT_HIT + (withinWindow ? TIME_HIT : 0f) + (senderMatch ? SENDER_HIT : 0f);
-        return new RecallCandidate(selected.getDedupKey(), selected.getPackageName(),
-                selected.getConversationKey(), selected.getConversationTitle(),
-                selected.getSender().getName(), selected.getText(), selected.getTimestamp(),
-                eventTime, confidence, reason, statusOf(confidence));
+        return evaluate(selected, signal, senderMatch, withinWindow, eventTime);
+    }
+
+    private RecallCandidate evaluate(MsgEnvelope message, RecallSignalType signal,
+                                     boolean senderMatch, boolean withinWindow, long eventTime) {
+        Evidence evidence = evidenceByMessage.computeIfAbsent(message.getDedupKey(),
+                key -> new Evidence());
+        evidence.signals.add(signal);
+        trimEvidence();
+
+        List<RecallSignalType> signals = new ArrayList<>(evidence.signals);
+        float score = RecallScorer.score(signals, senderMatch, withinWindow);
+        RecallStatus status = statusOf(score);
+        RecallReason reason = RecallScorer.primaryReason(signals);
+        return new RecallCandidate(message.getDedupKey(), message.getPackageName(),
+                message.getConversationKey(), message.getConversationTitle(),
+                message.getSender().getName(), message.getText(), message.getTimestamp(),
+                eventTime, score, reason, status, signals);
     }
 
     private static boolean matchesRecaller(MsgEnvelope message, RecallNotice notice,
@@ -293,13 +342,19 @@ public final class RecallInferenceEngine {
     }
 
     private RecallStatus statusOf(float confidence) {
-        if (confidence >= config.getRecalledThreshold()) {
-            return RecallStatus.RECALLED;
+        return RecallScorer.status(confidence, recalledThreshold, config.getSuspectThreshold());
+    }
+
+    private static MsgEnvelope findMessage(List<MsgEnvelope> messages, String dedupKey) {
+        if (messages == null || dedupKey == null) {
+            return null;
         }
-        if (confidence >= config.getSuspectThreshold()) {
-            return RecallStatus.SUSPECTED;
+        for (MsgEnvelope message : messages) {
+            if (dedupKey.equals(message.getDedupKey())) {
+                return message;
+            }
         }
-        return RecallStatus.WEAK;
+        return null;
     }
 
     private Active dropActive(String key) {
@@ -367,6 +422,17 @@ public final class RecallInferenceEngine {
         return true;
     }
 
+    private void trimEvidence() {
+        while (evidenceByMessage.size() > EVIDENCE_LIMIT) {
+            Iterator<Map.Entry<String, Evidence>> iterator = evidenceByMessage.entrySet().iterator();
+            if (!iterator.hasNext()) {
+                return;
+            }
+            iterator.next();
+            iterator.remove();
+        }
+    }
+
     private void trimActive() {
         while (activeByKey.size() > config.getMaxActiveNotifications()) {
             Iterator<Map.Entry<String, Active>> iterator = activeByKey.entrySet().iterator();
@@ -391,6 +457,10 @@ public final class RecallInferenceEngine {
             }
         }
         return "";
+    }
+
+    private static final class Evidence {
+        private final EnumSet<RecallSignalType> signals = EnumSet.noneOf(RecallSignalType.class);
     }
 
     private static final class Active {

@@ -15,12 +15,19 @@ public final class RecallSignal {
     private final String conversationTitle;
     private final String text;
     private final long eventTime;
+    private final RecallSignalType type;
 
     public RecallSignal(String packageName, String conversationTitle, String text, long eventTime) {
+        this(packageName, conversationTitle, text, eventTime, RecallSignalType.ACCESSIBILITY_TEXT);
+    }
+
+    public RecallSignal(String packageName, String conversationTitle, String text, long eventTime,
+                        RecallSignalType type) {
         this.packageName = packageName;
         this.conversationTitle = conversationTitle;
         this.text = text;
         this.eventTime = eventTime;
+        this.type = type == null ? RecallSignalType.ACCESSIBILITY_TEXT : type;
     }
 
     public String getPackageName() {
@@ -37,5 +44,9 @@ public final class RecallSignal {
 
     public long getEventTime() {
         return eventTime;
+    }
+
+    public RecallSignalType getType() {
+        return type;
     }
 }

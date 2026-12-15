@@ -30,6 +30,10 @@ public final class MsgEnvelope {
     private final boolean contentHidden;
     private final String mediaRef;
     private final String mediaMime;
+    private final long postTime;
+    private final long receivedAt;
+    private final long messageTimestamp;
+    private final MediaState mediaState;
 
     private MsgEnvelope(Builder builder) {
         this.packageName = builder.packageName;
@@ -53,6 +57,11 @@ public final class MsgEnvelope {
         this.contentHidden = builder.contentHidden;
         this.mediaRef = builder.mediaRef;
         this.mediaMime = builder.mediaMime;
+        this.postTime = builder.postTime > 0 ? builder.postTime : builder.timestamp;
+        this.receivedAt = builder.receivedAt > 0 ? builder.receivedAt : builder.capturedAt;
+        this.messageTimestamp = builder.messageTimestamp > 0
+                ? builder.messageTimestamp : builder.timestamp;
+        this.mediaState = builder.mediaState;
     }
 
     public String getPackageName() {
@@ -131,6 +140,26 @@ public final class MsgEnvelope {
         return mediaMime;
     }
 
+    /** 通知 postTime（方案 §5.3 原始时间第一优先级）。 */
+    public long getPostTime() {
+        return postTime;
+    }
+
+    /** 接收时刻（方案 §5.2 timestamp_recv）。 */
+    public long getReceivedAt() {
+        return receivedAt;
+    }
+
+    /** MessagingStyle 单条消息时间（无则回退到有效时间戳）。 */
+    public long getMessageTimestamp() {
+        return messageTimestamp;
+    }
+
+    /** 媒体三态；null 表示尚未判定。 */
+    public MediaState getMediaState() {
+        return mediaState;
+    }
+
     public Builder toBuilder() {
         return new Builder()
                 .packageName(packageName)
@@ -151,7 +180,11 @@ public final class MsgEnvelope {
                 .appVersion(appVersion)
                 .contentHidden(contentHidden)
                 .mediaRef(mediaRef)
-                .mediaMime(mediaMime);
+                .mediaMime(mediaMime)
+                .postTime(postTime)
+                .receivedAt(receivedAt)
+                .messageTimestamp(messageTimestamp)
+                .mediaState(mediaState);
     }
 
     public static Builder builder() {
@@ -178,6 +211,10 @@ public final class MsgEnvelope {
         private boolean contentHidden;
         private String mediaRef;
         private String mediaMime;
+        private long postTime;
+        private long receivedAt;
+        private long messageTimestamp;
+        private MediaState mediaState;
 
         public Builder packageName(String value) {
             this.packageName = value;
@@ -271,6 +308,26 @@ public final class MsgEnvelope {
 
         public Builder mediaMime(String value) {
             this.mediaMime = value;
+            return this;
+        }
+
+        public Builder postTime(long value) {
+            this.postTime = value;
+            return this;
+        }
+
+        public Builder receivedAt(long value) {
+            this.receivedAt = value;
+            return this;
+        }
+
+        public Builder messageTimestamp(long value) {
+            this.messageTimestamp = value;
+            return this;
+        }
+
+        public Builder mediaState(MediaState value) {
+            this.mediaState = value;
             return this;
         }
 

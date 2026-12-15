@@ -141,6 +141,10 @@ public class ConversationActivity extends BaseActivity {
         SettingsRepository settings = app.getSettings();
         boolean ignored = settings.isConversationIgnored(conversationKey);
         settings.setConversationIgnored(conversationKey, !ignored);
+        if (app.getRepository() != null && app.getIoExecutor() != null) {
+            app.getIoExecutor().execute(() ->
+                    app.getRepository().setConversationBlacklisted(conversationKey, !ignored));
+        }
         invalidateOptionsMenu();
         Toast.makeText(this, ignored
                 ? R.string.toast_conversation_unblocked : R.string.toast_conversation_blocked,
@@ -185,6 +189,7 @@ public class ConversationActivity extends BaseActivity {
         boolean senderIgnored = App.get() != null && App.get().getSettings() != null
                 && App.get().getSettings().isSenderIgnored(row.senderKey);
         actions = new String[]{
+                getString(R.string.message_action_detail),
                 getString(R.string.action_copy),
                 getString(R.string.message_action_associate_media),
                 getString(senderIgnored
@@ -195,8 +200,10 @@ public class ConversationActivity extends BaseActivity {
                 .setTitle(MessageText.display(this, row.kind, row.text))
                 .setItems(actions, (dialog, which) -> {
                     if (which == 0) {
-                        copyMessage(row);
+                        showMessageDetail(row);
                     } else if (which == 1) {
+                        copyMessage(row);
+                    } else if (which == 2) {
                         pendingMediaMessageId = row.id;
                         mediaPicker.launch("*/*");
                     } else {
@@ -205,6 +212,78 @@ public class ConversationActivity extends BaseActivity {
                 })
                 .setNegativeButton(R.string.action_cancel, null)
                 .show();
+    }
+
+    /**
+     * 消息详情（方案 §3.3）：原文/类型/发送者、双时间戳、解析规则版本、置信度、撤回归因、媒体三态。
+     */
+    private void showMessageDetail(MessageRow row) {
+        StringBuilder builder = new StringBuilder();
+        String sender = row.senderName == null || row.senderName.trim().isEmpty()
+                ? getString(R.string.message_sender_unknown) : row.senderName;
+        builder.append(getString(R.string.detail_sender, sender)).append('\n');
+        builder.append(getString(R.string.detail_kind, row.kind)).append('\n');
+        builder.append(getString(R.string.detail_text,
+                MessageText.display(this, row.kind, row.text))).append('\n');
+        builder.append(getString(R.string.detail_original_time,
+                TimeFormat.format(this, row.timestamp), row.timestamp)).append('\n');
+        builder.append(getString(R.string.detail_received_time,
+                TimeFormat.format(this, row.capturedAt), row.capturedAt)).append('\n');
+        builder.append(getString(R.string.detail_post_time,
+                TimeFormat.format(this, row.timestampPost), row.timestampPost)).append('\n');
+        builder.append(getString(R.string.detail_message_time,
+                TimeFormat.format(this, row.timestampMessage), row.timestampMessage)).append('\n');
+        builder.append(getString(R.string.detail_parser,
+                row.parserVersion == null ? "-" : row.parserVersion,
+                row.appVersion == null ? "-" : row.appVersion,
+                Math.round(row.confidence * 100))).append('\n');
+        if (row.recallId != null && row.recallStatus != null) {
+            float confidence = row.recallConfidence == null ? 0f : row.recallConfidence;
+            builder.append(getString(R.string.detail_recall,
+                    recallReasonLabel(row),
+                    Math.round(confidence * 100),
+                    row.recallSignals == null || row.recallSignals.isEmpty()
+                            ? "-" : row.recallSignals)).append('\n');
+        }
+        builder.append(getString(R.string.detail_media, mediaStateLabel(row)));
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.detail_title)
+                .setMessage(builder.toString())
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+    }
+
+    private String recallReasonLabel(MessageRow row) {
+        String reason = row.recallStatus == null ? "" : row.recallStatus;
+        if ("FALSE_POSITIVE".equals(reason)) {
+            return getString(R.string.recall_status_false_positive);
+        }
+        if (row.recallSignals != null && row.recallSignals.contains("ACCESSIBILITY_TEXT")) {
+            return getString(R.string.recall_reason_accessibility);
+        }
+        if (row.recallSignals != null && row.recallSignals.contains("SYNC_TEXT")) {
+            return getString(R.string.recall_reason_accessibility);
+        }
+        if (row.recallSignals != null && row.recallSignals.contains("NOTIFICATION_REMOVED")
+                && !row.recallSignals.contains("NOTIFICATION_UPDATED")) {
+            return getString(R.string.recall_reason_removed);
+        }
+        return getString(R.string.recall_reason_updated);
+    }
+
+    private String mediaStateLabel(MessageRow row) {
+        if (row.mediaPath != null && !row.mediaPath.isEmpty()) {
+            return getString(R.string.detail_media_saved, row.mediaPath);
+        }
+        if ("TOO_LARGE".equals(row.mediaState)) {
+            return getString(R.string.detail_media_too_large);
+        }
+        boolean mediaKind = "IMAGE".equals(row.kind) || "VIDEO".equals(row.kind)
+                || "VOICE".equals(row.kind) || "FILE".equals(row.kind);
+        if ("MISSING".equals(row.mediaState) || mediaKind) {
+            return getString(R.string.detail_media_missing);
+        }
+        return getString(R.string.detail_media_none);
     }
 
     private void toggleSenderBlock(MessageRow row, boolean ignored) {

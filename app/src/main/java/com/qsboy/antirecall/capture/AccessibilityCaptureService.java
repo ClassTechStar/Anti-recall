@@ -16,6 +16,7 @@ import com.qsboy.antirecall.App;
  * 无障碍只做「撤回文案」增强，不做全量抓屏。
  * 2026 QQ NT 节点树不稳定，抓屏主路径已废弃（方案 §6.4）。
  */
+@SuppressWarnings("deprecation")
 public class AccessibilityCaptureService extends AccessibilityService {
 
     private static final long SCAN_INTERVAL_MS = 1_500L;
@@ -34,6 +35,12 @@ public class AccessibilityCaptureService extends AccessibilityService {
         }
         String packageName = event.getPackageName().toString();
         if (!CaptureTargets.isTarget(packageName)) {
+            return;
+        }
+        App app = App.get();
+        if (app != null && app.getSettings() != null
+                && !app.getSettings().isScreenCaptureEnabled()) {
+            // 场景预设可能关闭聊天页抓屏增强（方案 §13 Performance/Privacy）。
             return;
         }
         long now = System.currentTimeMillis();
@@ -70,7 +77,6 @@ public class AccessibilityCaptureService extends AccessibilityService {
         }
         lastRecallText = recallText;
         lastRecallAt = now;
-        App app = App.get();
         if (app != null && app.getCoordinator() != null) {
             app.getCoordinator().accessibilityRecall(packageName, recallText);
         }

@@ -35,6 +35,11 @@ public class RetentionWorker extends Worker {
         int days = getInputData().getInt(KEY_RETENTION_DAYS,
                 SettingsRepository.DEFAULT_RETENTION_DAYS);
         try {
+            if (app.getSettings() != null && app.getSettings().isOnlyRecalled()) {
+                // Recall-Only 场景：普通消息 24h 滚动删除，撤回消息保留（方案 §13）。
+                app.getRepository().pruneNonRecalledBefore(
+                        System.currentTimeMillis() - 24L * 60 * 60 * 1000);
+            }
             app.getRepository().prune(days);
             if (app.getSettings() != null) {
                 long maxMediaBytes = app.getSettings().getMaxMediaBytes();
