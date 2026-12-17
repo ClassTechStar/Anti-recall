@@ -23,6 +23,11 @@ build/
 # Local props file #
 local.properties
 
+# Release signing (never commit keystore or credentials) #
+signing.properties
+*.jks
+*.keystore
+
 # Gradle cache #
 .gradle
 
